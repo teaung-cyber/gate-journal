@@ -62,6 +62,17 @@ PUBLIC_PATHS = {"/login", "/api/login", "/manifest.webmanifest"}
 
 
 @app.middleware("http")
+async def no_stale_cache(request: Request, call_next):
+    # 휴대폰(홈 화면 앱)이 예전 화면을 계속 쓰지 않도록 매번 새 버전 확인
+    resp = await call_next(request)
+    path = request.url.path
+    if path == "/" or path == "/login" or path.endswith((".html", ".js", ".css", ".webmanifest")):
+        if "/vendor/" not in path:
+            resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.middleware("http")
 async def require_login(request: Request, call_next):
     path = request.url.path
     if auth.enabled() and path not in PUBLIC_PATHS and not path.startswith("/static/"):
