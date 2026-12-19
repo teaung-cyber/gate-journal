@@ -638,7 +638,8 @@ $('#btn-diag').addEventListener('click', async (e) => {
 function renderAutoAssign(rule) {
   const names = state.status.traders;
   const box = $('#auto-assign-box');
-  if (names.length < 2) { box.innerHTML = '<p class="muted small">같이 쓰는 사람을 먼저 추가하세요.</p>'; return; }
+  $('#auto-save').disabled = $('#auto-apply').disabled = names.length < 2;
+  if (names.length < 2) { box.innerHTML = '<p class="muted small">위에서 같이 쓰는 사람(동생)을 먼저 추가하면 여기서 규칙을 정할 수 있어요.</p>'; return; }
   const bySym = rule.by_symbol || {};
   box.innerHTML = names.map((n) => {
     const syms = Object.keys(bySym).filter((k) => bySym[k] === n).join(', ');
@@ -646,6 +647,7 @@ function renderAutoAssign(rule) {
   }).join('') + `<label>그 밖의 종목 기본값 <select id="auto-default"><option value="">미지정 (직접 고르기)</option>${names.map((n) => `<option ${rule.default === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>`;
 }
 async function saveAutoAssign() {
+  if (!$('#auto-default')) throw new Error('같이 쓰는 사람(동생)을 먼저 추가하세요');
   const by_symbol = {};
   for (const inp of document.querySelectorAll('.auto-syms'))
     for (const sym of inp.value.split(/[,\s]+/).filter(Boolean)) by_symbol[sym.toUpperCase()] = inp.dataset.who;
@@ -693,6 +695,8 @@ $('#members-list').addEventListener('click', async (e) => {
     await refreshPeople();
   } catch (err) { toast(err.message, true); }
 });
+for (const n of ['member_name', 'member_pw'])
+  $('#settings-form').elements[n].addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#member-add').click(); } });
 $('#member-add').addEventListener('click', async () => {
   const f = $('#settings-form').elements;
   try {
