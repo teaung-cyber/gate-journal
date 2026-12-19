@@ -121,7 +121,7 @@ async function loadMonth(month) {
   const s = data.summary;
   $('#month-summary').innerHTML = `
     <div><div class="k">월 손익 (USDT)</div><div class="v ${cls(s.pnl)}">${signed(s.pnl)}</div></div>
-    <div><div class="k">월 수익률</div><div class="v ${cls(s.pnl)}">${s.pct === null ? '–' : pct(s.pct)}</div></div>
+    <div><div class="k">월 수익률</div><div class="v ${cls(s.pnl)}">${s.pct === null ? '–' : (s.pct_estimated ? '≈' : '') + pct(s.pct)}</div></div>
     <div><div class="k">매매 수</div><div class="v">${s.trades}</div></div>
     <div><div class="k">승률</div><div class="v">${s.win_rate === null ? '–' : s.win_rate.toFixed(0) + '%'}</div></div>
     <div><div class="k">수익일 / 손실일</div><div class="v"><span class="up">${s.green_days}</span> / <span class="down">${s.red_days}</span></div></div>`;
@@ -147,7 +147,7 @@ async function loadMonth(month) {
       el.innerHTML += `
         <span class="cnt">${e.count}건 · ${e.wins}승</span>
         <span class="pnl ${cls(e.pnl)}"><span class="full">${signed(e.pnl)}</span><span class="short">${short(e.pnl)}</span></span>
-        ${e.pct === null ? '' : `<span class="pct ${cls(e.pnl)}">${pct(e.pct)}</span>`}`;
+        ${e.pct === null ? '' : `<span class="pct ${cls(e.pnl)}">${e.pct_estimated ? '≈' : ''}${pct(e.pct)}</span>`}`;
       el.addEventListener('click', () => selectDay(key));
     }
     grid.appendChild(el);
@@ -217,6 +217,7 @@ async function openPosition(pid) {
   for (const k of ['reason', 'setup', 'plan', 'emotion', 'reflection', 'tags']) form.elements[k].value = j[k] || '';
   setRating(j.rating || 0);
   $('#save-state').textContent = j.updated_at ? `저장됨 ${mdhm(j.updated_at)}` : '';
+  renderFills();
   renderReviews();
   $('#manual-review-text').value = '';
   $('#manual-review').open = false;
@@ -233,6 +234,27 @@ function closeDrawer() {
   document.body.style.overflow = '';
   if (state.chart) { state.chart.remove(); state.chart = null; }
   state.pos = null;
+}
+
+function renderFills() {
+  const p = state.pos.position, fills = state.pos.fills;
+  const box = $('#fills');
+  box.hidden = !fills.length;
+  if (!fills.length) return;
+  // 1분 안에 같은 방향으로 연달아 체결된 건은 한 줄로 (주문 하나가 여러 번 나눠 체결된 경우)
+  const rows = [];
+  for (const f of fills) {
+    const buy = f.size > 0, last = rows[rows.length - 1];
+    if (last && last.buy === buy && f.t - last.t1 <= 60) {
+      last.t1 = f.t; last.n += 1; last.qty += Math.abs(f.size); last.notional += Math.abs(f.size) * f.price;
+    } else rows.push({ t0: f.t, t1: f.t, buy, n: 1, qty: Math.abs(f.size), notional: Math.abs(f.size) * f.price });
+  }
+  $('#fills-summary').textContent = `체결 내역 (${fills.length}건 → ${rows.length}줄)`;
+  $('#fills-body').innerHTML = rows.map((r) => {
+    const opening = (p.side === 'long') === r.buy;
+    return `<tr><td>${mdhm(r.t0)}</td><td class="${r.buy ? 'up' : 'down'}">${opening ? '진입' : '청산'} ${r.buy ? '매수' : '매도'}</td>
+      <td class="num">${r.qty.toLocaleString()}</td><td class="num">${price(r.notional / r.qty)}</td><td class="muted">${r.n > 1 ? r.n + '건' : ''}</td></tr>`;
+  }).join('');
 }
 
 function renderReviews() {
@@ -280,7 +302,7 @@ function drawChart(iv) {
     layout: { background: { color: cssVar('--panel') }, textColor: '#9aa3b2', fontSize: 11 },
     grid: { vertLines: { color: '#222733' }, horzLines: { color: '#222733' } },
     rightPriceScale: { borderColor: '#2a2f3a' },
-    timeScale: { borderColor: '#2a2f3a', timeVisible: iv === '15m', secondsVisible: false },
+    timeScale: { borderColor: '#2a2f3a', timeVisible: iv === '15m', secondsVisible: false, rightOffset: 6 },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
     localization: { locale: 'ko-KR' },
   });
@@ -304,26 +326,44 @@ function drawChart(iv) {
     { t: p.open_time, size: p.side === 'long' ? 1 : -1, price: p.entry_price },
     { t: p.close_time, size: p.side === 'long' ? -1 : 1, price: p.exit_price },
   ];
-  const markers = fills.map((f) => {
+  // 같은 캔들 안의 같은 방향 체결은 화살표 하나로 묶음 (분할 체결이 많아도 깔끔하게)
+  const groups = new Map();
+  for (const f of fills) {
     const buy = f.size > 0;
-    const opening = (p.side === 'long') === buy;
+    const key = `${barTime(f.t)}|${buy}`;
+    const g = groups.get(key) || { time: barTime(f.t), buy, n: 0, qty: 0, notional: 0 };
+    g.n += 1; g.qty += Math.abs(f.size); g.notional += Math.abs(f.size) * f.price;
+    groups.set(key, g);
+  }
+  // 몇 캔들 안에 이어진 같은 방향 체결도 하나로 (글자 겹침 방지)
+  const step = rows.length > 1 ? rows[1].t - rows[0].t : 900;
+  const merged = [];
+  for (const g of [...groups.values()].sort((a, b) => a.time - b.time)) {
+    const last = merged[merged.length - 1];
+    if (last && last.buy === g.buy && g.time - last.lastTime <= step * 4) {
+      last.n += g.n; last.lastTime = g.time;
+    } else merged.push({ ...g, lastTime: g.time });
+  }
+  const markers = merged.map((g) => {
+    const opening = (p.side === 'long') === g.buy;
     return {
-      time: barTime(f.t),
-      position: buy ? 'belowBar' : 'aboveBar',
-      color: buy ? up : down,
-      shape: buy ? 'arrowUp' : 'arrowDown',
-      text: `${opening ? '진입' : '청산'} ${price(f.price)}`,
+      time: g.time,
+      position: g.buy ? 'belowBar' : 'aboveBar',
+      color: g.buy ? up : down,
+      shape: g.buy ? 'arrowUp' : 'arrowDown',
+      text: (opening ? '진입' : '청산') + (g.n > 1 ? ` ×${g.n}` : ''),
     };
-  }).sort((a, b) => a.time - b.time);
+  });
   series.setMarkers(markers);
-  series.createPriceLine({ price: p.entry_price, color: '#c9d1e0', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Solid, title: '진입' });
-  series.createPriceLine({ price: p.exit_price, color: p.pnl >= 0 ? up : down, lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, title: '청산' });
+  series.createPriceLine({ price: p.entry_price, color: '#c9d1e0', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Solid });
+  series.createPriceLine({ price: p.exit_price, color: p.pnl >= 0 ? up : down, lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed });
 
   // 처음 보이는 구간: 진입 전후
   const span = { '15m': [6 * 3600, 3 * 3600], '1d': [90 * 86400, 12 * 86400], '7d': [80 * 7 * 86400, 6 * 7 * 86400] }[iv];
   const from = Math.max(rows[0].t, p.open_time - span[0]);
   const to = Math.min(rows[rows.length - 1].t, p.close_time + span[1]);
-  requestAnimationFrame(() => chart.timeScale().setVisibleRange({ from: TZ_SHIFT(from), to: TZ_SHIFT(to) }));
+  const idx = (ts) => { let i = 0; while (i < rows.length - 1 && rows[i + 1].t <= ts) i++; return i; };
+  requestAnimationFrame(() => chart.timeScale().setVisibleLogicalRange({ from: idx(from) - 1, to: idx(to) + 6 }));
 }
 
 // ---------- 라우팅 (#/YYYY-MM, #/YYYY-MM-DD, #/YYYY-MM-DD/포지션ID) ----------
@@ -398,6 +438,7 @@ $('#btn-save-manual').addEventListener('click', async () => {
   if (!content) return;
   await api(`/api/position/${encodeURIComponent(state.pos.position.id)}/review/manual`, { method: 'POST', body: { content } });
   state.pos.reviews.unshift({ content, model: 'claude.ai (붙여넣기)', created_at: Date.now() / 1000 });
+  renderFills();
   renderReviews();
   $('#manual-review-text').value = '';
   $('#manual-review').open = false;
@@ -493,6 +534,16 @@ $('#pw-save').addEventListener('click', async (e) => {
     f.pw_current.value = ''; f.pw_new.value = '';
     toast('비밀번호를 바꿨습니다');
   } catch (err) { toast(err.message, true); }
+});
+$('#btn-diag').addEventListener('click', async (e) => {
+  const btn = e.currentTarget, box = $('#diag-result');
+  btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>확인 중…';
+  try {
+    const r = await api('/api/diagnostics');
+    box.hidden = false;
+    box.textContent = r.checks.map((c) => `${c.ok ? '✅' : '❌'} ${c.name}\n   ${typeof c.detail === 'string' ? c.detail : JSON.stringify(c.detail)}`).join('\n');
+  } catch (err) { toast(err.message, true); }
+  btn.disabled = false; btn.textContent = '연결 진단';
 });
 $('#btn-logout').addEventListener('click', async () => { await api('/api/logout', { method: 'POST' }); location.href = '/login'; });
 if (localStorage.getItem('redUp')) document.body.classList.add('red-up');

@@ -97,6 +97,13 @@ def sync(days: int | None = None, log=print) -> dict:
                 )
 
         # 4) 일간 수익률 계산용 — 그날 시작 잔고
+        diag = {"t": now, "book_entries": None, "book_error": None, "equity": None, "equity_error": None}
+        try:
+            acc = gate.account()
+            diag["equity"] = float(acc.get("total") or 0)
+            db.set_setting(conn, "equity_snapshot", {"t": now, "total": diag["equity"]})
+        except GateError as e:
+            diag["equity_error"] = str(e)[:300]
         try:
             book: list[dict] = []
             t = start
@@ -104,6 +111,9 @@ def sync(days: int | None = None, log=print) -> dict:
                 book += gate.account_book(t, min(t + WINDOW, now))
                 t += WINDOW
             book.sort(key=lambda e: float(e["time"]))
+            diag["book_entries"] = len(book)
+            if not book:
+                log("잔고 내역이 비어 있습니다 → 수익률은 현재 잔고 기준 추정치로 표시합니다")
             seen: set[str] = set()
             for e in book:
                 d = local_day(float(e["time"]))
@@ -115,7 +125,9 @@ def sync(days: int | None = None, log=print) -> dict:
                     "INSERT OR REPLACE INTO daily_balance VALUES (?,?)", (d, start_bal)
                 )
         except GateError as e:
-            log(f"잔고 내역 실패 (일간 % 대신 USDT만 표시됩니다): {e}")
+            diag["book_error"] = str(e)[:300]
+            log(f"잔고 내역 실패 → 수익률은 현재 잔고 기준 추정치로 표시합니다: {e}")
+        db.set_setting(conn, "balance_diag", diag)
 
         db.set_setting(conn, "last_sync", now)
     log(f"완료: 새 포지션 {new_count}건")

@@ -101,6 +101,10 @@ class GateClient:
     def account(self) -> dict:
         return self._get(f"/futures/{config.SETTLE}/accounts", private=True)
 
+    def unified_mode(self) -> dict:
+        """통합 계정(Unified Account) 모드 확인 — 권한이 없으면 오류가 날 수 있음."""
+        return self._get("/unified/unified_mode", private=True)
+
     # --- 공개 데이터 ----------------------------------------------------------
     def contracts(self) -> list[dict]:
         return self._get(f"/futures/{config.SETTLE}/contracts")

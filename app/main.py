@@ -188,6 +188,20 @@ def calendar(month: str):
             (int(first.timestamp()), int(nxt.timestamp())),
         ).fetchall()
         balances = {r["day"]: r["start_balance"] for r in conn.execute("SELECT * FROM daily_balance")}
+        snap = db.get_setting(conn, "equity_snapshot")
+        # 추정용: 스냅샷 이전에 청산된 포지션들의 (청산시각, 손익)
+        closed_all = conn.execute(
+            "SELECT close_time, pnl FROM positions WHERE close_time <= ? ORDER BY close_time",
+            (snap["t"] if snap else 0,),
+        ).fetchall() if snap else []
+
+    def estimate_start(ts_start: int) -> float | None:
+        """잔고 내역이 없을 때: 현재 잔고 − 그 시점 이후 실현손익 (입출금·이체는 반영 안 됨)."""
+        if not snap or not snap.get("total"):
+            return None
+        later = sum(r["pnl"] for r in closed_all if r["close_time"] >= ts_start)
+        v = snap["total"] - later
+        return v if v > 0 else None
 
     with db.session() as conn:
         written = {r["position_id"] for r in conn.execute("SELECT position_id FROM journals WHERE TRIM(reason) != ''")}
@@ -204,18 +218,27 @@ def calendar(month: str):
             e["symbols"].append(tag)
     for d, e in days.items():
         bal = balances.get(d)
+        e["pct_estimated"] = False
+        if not bal:
+            bal = estimate_start(day_bounds(d)[0])
+            e["pct_estimated"] = bal is not None
         e["pct"] = (e["pnl"] / bal * 100) if bal else None
 
     total = sum(e["pnl"] for e in days.values())
     trades = sum(e["count"] for e in days.values())
     wins = sum(e["wins"] for e in days.values())
     month_start_bal = next((balances[d] for d in sorted(balances) if d.startswith(month)), None)
+    month_estimated = False
+    if not month_start_bal:
+        month_start_bal = estimate_start(int(first.timestamp()))
+        month_estimated = month_start_bal is not None
     return {
         "month": month,
         "days": days,
         "summary": {
             "pnl": total,
             "pct": (total / month_start_bal * 100) if month_start_bal else None,
+            "pct_estimated": month_estimated,
             "trades": trades,
             "win_rate": (wins / trades * 100) if trades else None,
             "green_days": sum(1 for e in days.values() if e["pnl"] > 0),
@@ -340,6 +363,44 @@ def set_budget(budget: float = Body(..., embed=True)):
     with db.session() as conn:
         db.set_setting(conn, "monthly_budget", budget)
     return {"ok": True}
+
+
+@app.get("/api/diagnostics")
+def diagnostics():
+    """Gate 연결 상태 점검 (키 값은 보여주지 않음)."""
+    from .gate import GateClient
+
+    g = GateClient()
+    now = int(time.time())
+    out = []
+
+    def check(name, fn):
+        try:
+            out.append({"name": name, "ok": True, "detail": fn()})
+        except Exception as e:
+            out.append({"name": name, "ok": False, "detail": str(e)[:300]})
+
+    def acc():
+        a = g.account()
+        keep = ("total", "available", "unrealised_pnl", "currency", "in_dual_mode", "enable_credit",
+                "margin_mode", "position_mode", "enable_new_dual_mode")
+        return {k: a[k] for k in keep if k in a}
+
+    def book(days):
+        def f():
+            rows = g.account_book(now - days * 86400, now)
+            types = sorted({r.get("type", "?") for r in rows})
+            return f"{len(rows)}건 · 종류: {', '.join(types) or '-'}"
+        return f
+
+    check("선물 계정 잔고", acc)
+    check("잔고 내역 (최근 7일)", book(7))
+    check("잔고 내역 (최근 30일)", book(30))
+    check("청산 포지션 (최근 30일)", lambda: f"{len(g.position_close(now - 30 * 86400, now))}건")
+    check("통합 계정 모드", lambda: g.unified_mode())
+    with db.session() as conn:
+        out.append({"name": "마지막 동기화 기록", "ok": True, "detail": db.get_setting(conn, "balance_diag")})
+    return {"checks": out}
 
 
 def _mask(v: str) -> str:
