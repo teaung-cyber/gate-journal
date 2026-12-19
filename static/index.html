@@ -20,6 +20,7 @@
     <div class="brand">선물 매매일지 <span class="muted small" id="status-line"></span></div>
     <div class="actions">
       <button id="btn-usage" class="ghost usage" title="이번 달 Claude 리뷰 비용" hidden></button>
+      <button id="btn-stats" class="ghost">통계</button>
       <button id="btn-rules" class="ghost">매매 원칙</button>
       <button id="btn-settings" class="ghost" aria-label="설정">설정</button>
       <button id="btn-sync">동기화</button>
@@ -184,6 +185,11 @@
       <div class="row-end"><button id="pw-save" class="ghost" value="default">비밀번호 변경</button></div>
 
       <div class="owner-only">
+      <h3 class="sub">백업</h3>
+      <p class="muted small">서버가 매일 한 번 자동으로 백업해서 최근 14일치를 보관해요. 가끔 아래 버튼으로 내 휴대폰(파일 앱)에도 받아 두면 서버가 통째로 망가져도 일지를 살릴 수 있어요.</p>
+      <p class="small" id="backup-status"></p>
+      <div class="row-end" style="justify-content:flex-start"><a class="button ghost" id="btn-backup" href="/api/backup">백업 파일 받기</a></div>
+
       <h3 class="sub">문제 확인</h3>
       <p class="muted small">수익률이 안 나오거나 동기화가 이상할 때 눌러서 결과를 캡쳐해 주세요. 키 값은 표시되지 않습니다.</p>
       <div class="row-end" style="justify-content:flex-start"><button id="btn-diag" class="ghost" type="button">연결 진단</button></div>
@@ -197,6 +203,25 @@
         <button id="btn-logout" class="ghost" type="button" hidden>로그아웃</button>
         <button value="cancel" class="ghost">닫기</button>
       </div>
+    </form>
+  </dialog>
+
+  <!-- 통계 -->
+  <dialog id="stats-dialog" class="wide">
+    <form method="dialog" class="dialog-body">
+      <div class="stats-head">
+        <h2>매매 통계</h2>
+        <button value="cancel" class="ghost icon" aria-label="닫기">✕</button>
+      </div>
+      <div class="seg" id="stats-range">
+        <button type="button" data-r="month">이번 달</button>
+        <button type="button" data-r="30" class="active">30일</button>
+        <button type="button" data-r="90">90일</button>
+        <button type="button" data-r="0">전체</button>
+      </div>
+      <div class="seg" id="stats-trader" hidden></div>
+      <div id="stats-body"></div>
+      <p class="muted small">손익은 수수료·펀딩 포함 순손익(USDT). 손익비 = 이긴 금액 합 ÷ 잃은 금액 합 (1보다 크면 남는 매매). 셋업·태그·점수는 일지에 적은 것만 집계돼요.</p>
     </form>
   </dialog>
 

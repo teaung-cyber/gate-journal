@@ -245,3 +245,28 @@ body.member .owner-only { display: none !important; }
 .quick-who .chip { font-size: 12px; padding: 3px 12px; border-radius: 999px; border: 1px solid var(--accent); color: var(--accent); }
 .quick-who .chip:active { background: var(--accent); color: #fff; }
 #auto-assign-box select { width: 100%; font: inherit; color: var(--text); background: var(--bg, #0f1115); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-top: 4px; }
+
+/* 통계 */
+dialog.wide { width: min(760px, 96vw); }
+.stats-head { display: flex; justify-content: space-between; align-items: center; }
+#stats-range, #stats-trader { margin: 0 6px 10px 0; }
+.kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 6px 0 14px; }
+.kpis > div { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.kpis .k { font-size: 11px; color: var(--muted); }
+.kpis .v { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stat-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; margin-bottom: 14px; }
+.stat-table th { text-align: left; color: var(--muted); font-weight: 500; font-size: 11px; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.stat-table td { padding: 6px; border-bottom: 1px solid var(--line); }
+.stat-table .num { text-align: right; }
+.stat-table .barcell { width: 34%; }
+.pbar { height: 8px; border-radius: 4px; background: var(--panel-2); position: relative; overflow: hidden; }
+.pbar i { position: absolute; top: 0; bottom: 0; }
+.stat-sec { font-size: 13px; margin: 6px 0 4px; color: var(--text); }
+a.button { display: inline-block; text-decoration: none; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); color: var(--text); font-size: 14px; }
+@media (max-width: 640px) {
+  .kpis { grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .kpis > div { padding: 6px 8px; }
+  .kpis .v { font-size: 14px; }
+  .stat-table .barcell { display: none; }
+  .stat-table { font-size: 12px; }
+}

@@ -545,6 +545,61 @@ async function loadRules(name) {
   $('#rules-save').hidden = !canEdit;
 }
 $('#rules-traders').addEventListener('click', (e) => { const n = e.target.closest('button')?.dataset.n; if (n) loadRules(n); });
+// ---------- 통계 ----------
+const statsState = { range: '30', trader: null };
+function statTable(title, list, note = '') {
+  if (!list || !list.length) return '';
+  const max = Math.max(...list.map((x) => Math.abs(x.pnl)), 1e-9);
+  const up = cssVar('--up'), down = cssVar('--down');
+  return `<h3 class="stat-sec">${title}${note ? ` <span class="muted small">${note}</span>` : ''}</h3>
+    <table class="stat-table"><thead><tr><th></th><th class="num">건수</th><th class="num">승률</th><th class="num">손익</th><th class="num">손익비</th><th class="barcell"></th></tr></thead><tbody>
+    ${list.map((x) => {
+      const w = Math.abs(x.pnl) / max * 50;
+      const bar = x.pnl >= 0 ? `<i style="left:50%;width:${w}%;background:${up}"></i>` : `<i style="right:50%;width:${w}%;background:${down}"></i>`;
+      return `<tr><td>${esc(x.key)}</td><td class="num">${x.trades}</td><td class="num">${x.win_rate == null ? '–' : x.win_rate.toFixed(0) + '%'}</td>
+        <td class="num ${cls(x.pnl)}">${signed(x.pnl)}</td><td class="num">${x.profit_factor == null ? '–' : x.profit_factor.toFixed(2)}</td>
+        <td class="barcell"><div class="pbar">${bar}</div></td></tr>`;
+    }).join('')}</tbody></table>`;
+}
+async function loadStats() {
+  const q = new URLSearchParams();
+  if (statsState.range === 'month') q.set('month', state.month); else q.set('days', statsState.range);
+  if (statsState.trader) q.set('trader', statsState.trader);
+  document.querySelectorAll('#stats-range button').forEach((b) => b.classList.toggle('active', b.dataset.r === statsState.range));
+  const tb = $('#stats-trader');
+  tb.hidden = !multi();
+  if (multi()) tb.innerHTML = [['', '전체'], ...state.status.traders.map((n) => [n, n])].map(([v, l]) =>
+    `<button type="button" data-v="${esc(v)}" class="${v === (statsState.trader || '') ? 'active' : ''}">${esc(l)}</button>`).join('');
+  const d = await api('/api/stats?' + q);
+  const o = d.overall;
+  if (!o.trades) { $('#stats-body').innerHTML = '<p class="muted">이 기간에 청산된 포지션이 없어요.</p>'; return; }
+  const k = (label, v, c = '') => `<div><div class="k">${label}</div><div class="v ${c}">${v}</div></div>`;
+  const f = (v, dg = 2) => (v == null ? '–' : signed(v, dg));
+  $('#stats-body').innerHTML = `<div class="kpis">
+      ${k('순손익', f(o.pnl), cls(o.pnl))}${k('매매 수', o.trades)}${k('승률', o.win_rate.toFixed(0) + '%')}
+      ${k('손익비', o.profit_factor == null ? '–' : o.profit_factor.toFixed(2), o.profit_factor >= 1 ? 'up' : 'down')}
+      ${k('평균 수익', f(o.avg_win), 'up')}${k('평균 손실', f(o.avg_loss), 'down')}
+      ${k('최대 연속 손실', o.max_loss_streak + '건')}${k('최대 낙폭', f(-o.max_drawdown), 'down')}
+      ${k('수수료', f(o.fees))}${k('펀딩', f(o.funding))}${k('최고 매매', f(o.best), 'up')}${k('최악 매매', f(o.worst), 'down')}
+    </div>`
+    + (multi() && !statsState.trader ? statTable('사람별', d.by_trader) : '')
+    + statTable('종목별', d.by_symbol, '손익 낮은 순')
+    + statTable('롱 / 숏', d.by_side)
+    + statTable('보유 시간', d.by_hold)
+    + statTable('진입 시간대', d.by_hour, '서울 시간')
+    + statTable('셋업', d.by_setup, '손익 낮은 순')
+    + statTable('태그', d.by_tag, '손익 낮은 순')
+    + statTable('일지 작성 여부', d.by_journal)
+    + statTable('내가 매긴 점수', d.by_rating);
+}
+$('#btn-stats').addEventListener('click', async () => {
+  if (statsState.trader === null) statsState.trader = state.traderFilter && state.traderFilter !== TRADER_NONE ? state.traderFilter : '';
+  $('#stats-dialog').showModal();
+  try { await loadStats(); } catch (err) { toast(err.message, true); }
+});
+$('#stats-range').addEventListener('click', (e) => { const r = e.target.closest('button')?.dataset.r; if (r !== undefined) { statsState.range = r; loadStats(); } });
+$('#stats-trader').addEventListener('click', (e) => { const v = e.target.closest('button')?.dataset.v; if (v !== undefined) { statsState.trader = v; loadStats(); } });
+
 $('#btn-rules').addEventListener('click', async () => {
   await loadRules('');
   $('#rules-dialog').showModal();
@@ -598,6 +653,10 @@ $('#btn-settings').addEventListener('click', async () => {
     f.owner_name.value = s.me.name;
     renderMembers(s.members || []);
     renderAutoAssign(await api('/api/auto-assign'));
+    const bs = await api('/api/backup/status');
+    $('#backup-status').textContent = bs.latest
+      ? `마지막 자동 백업: ${mdhm(bs.latest.mtime)} · ${(bs.latest.size / 1024 / 1024).toFixed(1)}MB · ${bs.latest.count}개 보관 중`
+      : (s.auth ? '아직 자동 백업 없음 (서버가 켜진 뒤 곧 만들어져요)' : '내 PC 실행에서는 자동 백업을 하지 않아요');
   }
   f.pw_current.value = ''; f.pw_new.value = '';
   $('#pw-current-wrap').hidden = !s.auth;

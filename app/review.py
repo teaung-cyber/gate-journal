@@ -68,6 +68,42 @@ def _candle_table(rows: list[dict], open_t: int, close_t: int, before: int, afte
     return "\n".join(lines) + "\n"
 
 
+def _history(conn, p, trader: str | None) -> list[str]:
+    """이 매매 이전 30일 기록 요약 — 반복되는 패턴을 짚을 수 있게 (토큰은 조금만)."""
+    q = """SELECT positions.*, j.trader, j.tags, j.setup FROM positions
+           LEFT JOIN journals j ON j.position_id = positions.id
+           WHERE close_time < ? AND close_time >= ?"""
+    args = [p["open_time"], p["open_time"] - 30 * 86400]
+    if trader:
+        q += " AND j.trader = ?"
+        args.append(trader)
+    rows = conn.execute(q + " ORDER BY close_time", args).fetchall()
+    if not rows:
+        return []
+    def line(rs):
+        w = sum(1 for r in rs if r["pnl"] > 0)
+        return f"{len(rs)}건, 승률 {w / len(rs) * 100:.0f}%, 순손익 {sum(r['pnl'] for r in rs):+.2f} USDT"
+    same = [r for r in rows if r["contract"] == p["contract"] and r["side"] == p["side"]]
+    out = [f"\n# {'이 매매자의 ' if trader else ''}최근 30일 기록 (이 매매 이전, 참고용)",
+           f"- 전체: {line(rows)}"]
+    if same:
+        out.append(f"- 같은 종목·같은 방향({p['contract']} {'롱' if p['side'] == 'long' else '숏'}): {line(same)}")
+    streak = 0
+    for r in reversed(rows):
+        if r["pnl"] > 0:
+            break
+        streak += 1
+    if streak >= 2:
+        out.append(f"- 이 매매 직전 연속 손실 {streak}건")
+    last = rows[-1]
+    gap = (p["open_time"] - last["close_time"]) / 60
+    out.append(f"- 직전 매매와 간격: {gap:.0f}분 (직전 결과 {last['pnl']:+.2f} USDT)")
+    out.append("- 최근 5건: " + " / ".join(
+        f"{r['contract'].removesuffix('_USDT')} {'롱' if r['side'] == 'long' else '숏'} {r['pnl']:+.1f}" for r in rows[-5:]))
+    out.append("(복수 매매·과매매·같은 실수 반복 같은 패턴이 보이면 짚어 주세요. 없으면 언급하지 않아도 됩니다.)")
+    return out
+
+
 def build_prompt(conn, pid: str) -> str:
     p = conn.execute("SELECT * FROM positions WHERE id=?", (pid,)).fetchone()
     if not p:
@@ -129,6 +165,8 @@ def build_prompt(conn, pid: str) -> str:
     if rules and rules.strip():
         who = f" ({trader})" if shared and trader else ""
         parts.append(f"\n# 트레이더의 매매 원칙{who}\n{rules.strip()}")
+
+    parts += _history(conn, p, trader if shared else None)
 
     parts.append("\n# 차트 데이터 (시간대: " + str(config.TZ) + ")")
     parts.append("## 주봉\n" + _candle_table(candles.get("7d", []), p["open_time"], p["close_time"], 52, 4, True))

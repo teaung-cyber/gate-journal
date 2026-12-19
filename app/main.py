@@ -6,12 +6,13 @@ import time
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, config, db, envfile, review, users
+from . import auth, backup, config, db, envfile, review, users
 from .gate import GateError
 
 STATIC = config.ROOT / "static"
@@ -49,6 +50,8 @@ def auto_sync_loop(stop: threading.Event):
 @asynccontextmanager
 async def lifespan(app):
     stop = threading.Event()
+    if auth.enabled():  # 서버에서만 (내 PC 데모 실행에서는 생략)
+        threading.Thread(target=backup.loop, args=(stop,), daemon=True).start()
     if int(os.getenv("AUTO_SYNC_MINUTES", "0") or 0) > 0:
         threading.Thread(target=auto_sync_loop, args=(stop,), daemon=True).start()
     yield
@@ -289,6 +292,29 @@ def calendar(month: str, trader: str = ""):
             "red_days": sum(1 for e in days.values() if e["pnl"] < 0),
         },
     }
+
+
+@app.get("/api/stats")
+def get_stats(days: int = 0, month: str = "", trader: str = ""):
+    """days=30 → 최근 30일, month=YYYY-MM → 그 달, 둘 다 없으면 전체."""
+    from . import stats
+
+    now = int(time.time())
+    if month:
+        first = datetime.strptime(month + "-01", "%Y-%m-%d").replace(tzinfo=config.TZ)
+        a, b = int(first.timestamp()), int(((first + timedelta(days=32)).replace(day=1)).timestamp())
+    else:
+        a, b = (now - days * 86400 if days else 0), now + 86400
+    with db.session() as conn:
+        tf, targs = trader_filter(trader)
+        rows = conn.execute(
+            """SELECT positions.*, j.trader, j.setup, j.tags, j.rating,
+                      (TRIM(COALESCE(j.reason,'')) != '') AS has_journal
+               FROM positions LEFT JOIN journals j ON j.position_id = positions.id
+               WHERE close_time >= ? AND close_time < ?""" + tf,
+            (a, b, *targs),
+        ).fetchall()
+    return stats.compute([dict(r) for r in rows])
 
 
 @app.get("/api/day/{day}")
@@ -572,6 +598,23 @@ def reset_member_password(request: Request, name: str, password: str = Body(...,
         db.set_setting(conn, "members", [
             {**m, "hash": auth.hash_password(password)} if m["name"] == name else m for m in users.members(conn)])
     return {"ok": True}
+
+
+@app.get("/api/backup")
+def download_backup(request: Request):
+    """지금 DB를 통째로 내려받기 (일지·리뷰·설정 전부. 키는 .env 에 있어서 들어있지 않음)."""
+    require_owner(request)
+    import tempfile
+
+    name = f"journal-backup-{datetime.now(config.TZ).strftime('%Y%m%d-%H%M')}.db"
+    tmp = backup.make_copy(Path(tempfile.mkdtemp()) / name)
+    return FileResponse(tmp, filename=name, media_type="application/octet-stream")
+
+
+@app.get("/api/backup/status")
+def backup_status(request: Request):
+    require_owner(request)
+    return {"latest": backup.latest(), "keep": backup.KEEP}
 
 
 @app.get("/api/auto-assign")
