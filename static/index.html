@@ -20,9 +20,9 @@
     <div class="brand">선물 매매일지 <span class="muted small" id="status-line"></span></div>
     <div class="actions">
       <button id="btn-usage" class="ghost usage" title="이번 달 Claude 리뷰 비용" hidden></button>
-      <button id="btn-stats" class="ghost">통계</button>
-      <button id="btn-rules" class="ghost">매매 원칙</button>
-      <button id="btn-settings" class="ghost" aria-label="설정">설정</button>
+      <button id="btn-stats" class="ghost top-only">통계</button>
+      <button id="btn-rules" class="ghost top-only">매매 원칙</button>
+      <button id="btn-settings" class="ghost top-only">설정</button>
       <button id="btn-sync">동기화</button>
     </div>
   </header>
@@ -38,9 +38,9 @@
       <div class="trader-filter" id="trader-filter" hidden></div>
       <div class="summary" id="month-summary"></div>
       <div class="cal-grid weekdays">
-        <div>월</div><div>화</div><div>수</div><div>목</div><div>금</div><div class="sat">토</div><div class="sun">일</div>
+        <div>월</div><div>화</div><div>수</div><div>목</div><div>금</div><div class="sat">토</div><div class="sun">일</div><div class="wk">주간</div>
       </div>
-      <div class="cal-grid" id="calendar"></div>
+      <div class="cal-grid" id="calendar" aria-label="달력. 좌우로 밀면 달이 바뀝니다"></div>
       <p class="muted small note"><span class="legend-dot"></span>일지 미작성 · 청산일 기준으로 묶이며, 수익률은 그날 시작 시점 선물 계정 잔고 대비입니다. ≈ 는 현재 잔고에서 거꾸로 계산한 추정치(입출금·이체 미반영)입니다.</p>
     </section>
 
@@ -51,14 +51,14 @@
 
   <!-- 포지션 상세 -->
   <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
-  <aside class="drawer" id="drawer" hidden aria-label="포지션 상세">
-    <div class="drawer-head">
+  <aside class="drawer" id="drawer" hidden role="dialog" aria-modal="true" aria-labelledby="pos-title">
+    <div class="drawer-head" id="drawer-head">
+      <div class="grabber" aria-hidden="true"></div>
       <button class="ghost icon" id="drawer-close" aria-label="닫기">✕</button>
       <div id="pos-title"></div>
+      <div id="pos-pnl"></div>
     </div>
-    <div class="drawer-body">
-      <div class="stats" id="pos-stats"></div>
-
+    <div class="drawer-body" id="drawer-body">
       <div class="card">
         <div class="tabs" id="chart-tabs">
           <button data-iv="7d">주봉</button>
@@ -76,8 +76,10 @@
         </details>
       </div>
 
+      <div class="stats" id="pos-stats"></div>
+
       <div class="card">
-        <h2>매매일지</h2>
+        <h2>매매일지 <span class="muted small" id="autosave-note">쓰는 동안 자동 저장돼요</span></h2>
         <div class="trader-pick" id="trader-pick" hidden>
           <span class="muted small">누가 매매했나요?</span>
           <div class="seg" id="trader-buttons"></div>
@@ -93,9 +95,7 @@
           <label>감정 상태 <input name="emotion" placeholder="예: 차분 / 조급 / 복수심"></label>
           <label>복기 (잘한 점 · 실수) <textarea name="reflection" rows="3"></textarea></label>
           <div class="row-end">
-            <div class="rating" id="rating" role="radiogroup" aria-label="스스로 점수"></div>
-            <span class="muted small" id="save-state"></span>
-            <button type="submit">저장</button>
+            <div class="rating" id="rating" role="radiogroup" aria-label="스스로 매긴 점수"></div>
           </div>
         </form>
       </div>
@@ -105,7 +105,6 @@
           <h2>Claude 리뷰</h2>
           <div class="actions">
             <button class="ghost" id="btn-copy-prompt">프롬프트 복사</button>
-            <button id="btn-review">리뷰 생성</button>
           </div>
         </div>
         <p class="muted small" id="review-hint"></p>
@@ -116,6 +115,11 @@
         </details>
         <div id="reviews"></div>
       </div>
+    </div>
+    <div class="drawer-foot">
+      <span class="muted small" id="save-state" role="status" aria-live="polite"></span>
+      <button class="ghost" id="btn-save" type="button">저장</button>
+      <button id="btn-review" type="button">리뷰 생성</button>
     </div>
   </aside>
 
@@ -213,13 +217,13 @@
         <h2>매매 통계</h2>
         <button value="cancel" class="ghost icon" aria-label="닫기">✕</button>
       </div>
-      <div class="seg" id="stats-range">
+      <div class="seg" id="stats-range" role="group" aria-label="기간">
         <button type="button" data-r="month">이번 달</button>
         <button type="button" data-r="30" class="active">30일</button>
         <button type="button" data-r="90">90일</button>
         <button type="button" data-r="0">전체</button>
       </div>
-      <div class="seg" id="stats-trader" hidden></div>
+      <div class="seg seg-who" id="stats-trader" hidden role="group" aria-label="누구 통계"></div>
       <div id="stats-body"></div>
       <p class="muted small">손익은 수수료·펀딩 포함 순손익(USDT). 손익비 = 이긴 금액 합 ÷ 잃은 금액 합 (1보다 크면 남는 매매). 셋업·태그·점수는 일지에 적은 것만 집계돼요.</p>
     </form>
@@ -240,7 +244,19 @@
     </form>
   </dialog>
 
-  <div class="toast" id="toast" hidden></div>
+  <div class="toast" id="toast" hidden role="status" aria-live="polite"></div>
+
+  <!-- 휴대폰 하단 탭 -->
+  <nav class="tabbar" id="tabbar" aria-label="메뉴">
+    <button type="button" data-tab="cal" class="active" aria-current="page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg><span>달력</span></button>
+    <button type="button" data-tab="stats">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V5M19 20v-6"/></svg><span>통계</span></button>
+    <button type="button" data-tab="rules">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h9l3 3v13H6z"/><path d="M9 11h6M9 15h6"/></svg><span>원칙</span></button>
+    <button type="button" data-tab="settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg><span>설정</span></button>
+  </nav>
   <script src="/static/app.js"></script>
 </body>
 </html>

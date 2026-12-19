@@ -47,6 +47,7 @@ const todayKey = () => { const p = tzParts(Date.now() / 1000); return `${p.year}
 const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : 'muted');
 const signed = (v, digits = 2) => (v > 0 ? '+' : '') + v.toLocaleString('ko-KR', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const short = (v) => { const a = Math.abs(v); const t = a >= 1000 ? (a / 1000).toFixed(1) + 'k' : a >= 100 ? a.toFixed(0) : a.toFixed(1); return (v > 0 ? '+' : v < 0 ? '-' : '') + t; };
+const arrow = (v) => (v > 0 ? '▲ ' : v < 0 ? '▼ ' : '');  // 색만으로 구분하지 않도록
 const pct = (v) => (v === null || v === undefined ? '' : signed(v, 2) + '%');
 const price = (v) => v >= 1000 ? v.toLocaleString('ko-KR', { maximumFractionDigits: 2 }) : v >= 1 ? v.toFixed(4).replace(/0+$/, '').replace(/\.$/, '') : v.toPrecision(5);
 const sideKo = (s) => (s === 'long' ? '롱' : '숏');
@@ -158,26 +159,42 @@ async function loadMonth(month) {
   const lead = (first.getDay() + 6) % 7; // 월요일 시작
   const nDays = new Date(y, m, 0).getDate();
   const today = todayKey();
-  for (let i = 0; i < lead; i++) grid.insertAdjacentHTML('beforeend', '<div class="day blank"></div>');
+  let col = 0, week = { pnl: 0, n: 0 };
+  const flushWeek = () => {
+    const w = document.createElement('div');
+    w.className = 'week ' + (week.n ? cls(week.pnl) : '');
+    w.innerHTML = week.n ? `<span class="wpnl">${short(week.pnl)}</span><span class="wcnt">${week.n}건</span>` : '';
+    w.setAttribute('aria-label', week.n ? `이번 주 합계 ${signed(week.pnl)} USDT, 매매 ${week.n}건` : '이번 주 매매 없음');
+    grid.appendChild(w);
+    week = { pnl: 0, n: 0 }; col = 0;
+  };
+  const add = (el) => { grid.appendChild(el); if (++col === 7) flushWeek(); };
+  for (let i = 0; i < lead; i++) { const b = document.createElement('div'); b.className = 'day blank'; b.setAttribute('aria-hidden', 'true'); add(b); }
   for (let d = 1; d <= nDays; d++) {
     const key = `${month}-${pad(d)}`;
     const e = data.days[key];
     const el = document.createElement(e ? 'button' : 'div');
     el.className = 'day' + (key === today ? ' today' : '') + (key === state.day ? ' selected' : '');
     el.dataset.day = key;
-    el.innerHTML = `<span class="d">${d}</span>`;
+    el.innerHTML = `<span class="d" aria-hidden="true">${d}</span>`;
     if (e) {
-      if (e.unwritten) el.insertAdjacentHTML('beforeend', `<span class="todo" title="일지 미작성 ${e.unwritten}건"></span>`);
+      week.pnl += e.pnl; week.n += e.count;
+      if (e.unwritten) el.insertAdjacentHTML('beforeend', `<span class="todo" aria-hidden="true"></span>`);
       el.classList.add('has', e.pnl > 0 ? 'pos' : e.pnl < 0 ? 'neg' : 'flat');
-      el.title = e.symbols.join(', ') + (e.unwritten ? ` · 일지 미작성 ${e.unwritten}건` : '');
+      el.setAttribute('aria-label', `${m}월 ${d}일, ${e.pnl >= 0 ? '수익' : '손실'} ${Math.abs(e.pnl).toFixed(2)} USDT`
+        + (e.pct != null ? `, ${e.pct.toFixed(2)}%` : '') + `, 매매 ${e.count}건 ${e.wins}승`
+        + (e.unwritten ? `, 일지 미작성 ${e.unwritten}건` : '') + (e.symbols.length ? `, ${e.symbols.join(', ')}` : ''));
       el.innerHTML += `
-        <span class="cnt">${e.count}건 · ${e.wins}승</span>
-        <span class="pnl ${cls(e.pnl)}"><span class="full">${signed(e.pnl)}</span><span class="short">${short(e.pnl)}</span></span>
-        ${e.pct === null ? '' : `<span class="pct ${cls(e.pnl)}"><span class="full">${e.pct_estimated ? '≈' : ''}${pct(e.pct)}</span><span class="short">${signed(e.pct, Math.abs(e.pct) >= 10 ? 0 : Math.abs(e.pct) >= 1 ? 1 : 2)}%</span></span>`}`;
+        <span class="cnt" aria-hidden="true">${e.count}건 · ${e.wins}승</span>
+        <span class="pnl ${cls(e.pnl)}" aria-hidden="true"><span class="full">${signed(e.pnl)}</span><span class="short">${short(e.pnl)}</span></span>
+        ${e.pct === null ? '' : `<span class="pct ${cls(e.pnl)}" aria-hidden="true"><span class="full">${e.pct_estimated ? '≈' : ''}${pct(e.pct)}</span><span class="short">${signed(e.pct, Math.abs(e.pct) >= 10 ? 0 : Math.abs(e.pct) >= 1 ? 1 : 2)}%</span></span>`}`;
       el.addEventListener('click', () => selectDay(key));
+    } else {
+      el.setAttribute('aria-label', `${m}월 ${d}일, 매매 없음`);
     }
-    grid.appendChild(el);
+    add(el);
   }
+  if (col) { while (col < 7) { const b = document.createElement('div'); b.className = 'day blank'; b.setAttribute('aria-hidden', 'true'); grid.appendChild(b); col++; } flushWeek(); }
 }
 
 function shiftMonth(delta) {
@@ -208,9 +225,10 @@ async function loadDay(day) {
   for (const p of data.positions) {
     const b = document.createElement('button');
     b.className = 'trade';
+    b.setAttribute('aria-label', `${p.symbol} ${sideKo(p.side)}${p.trader ? ', ' + p.trader : ''}, ${hm(p.open_time)}부터 ${hm(p.close_time)}까지, ${p.pnl >= 0 ? '수익' : '손실'} ${Math.abs(p.pnl).toFixed(2)} USDT${p.has_journal ? '' : ', 일지 미작성'}`);
     b.innerHTML = `
       <div><span class="name">${esc(p.symbol)}</span><span class="side ${p.side}">${sideKo(p.side)}</span>${multi() && p.trader ? `<span class="who">${esc(p.trader)}</span>` : ''}</div>
-      <div class="pnl ${cls(p.pnl)}">${signed(p.pnl)} <span class="small">USDT</span></div>
+      <div class="pnl ${cls(p.pnl)}">${arrow(p.pnl)}${signed(p.pnl)} <span class="small">USDT</span></div>
       <div class="meta">${hm(p.open_time)} → ${hm(p.close_time)} · ${duration(p.close_time - p.open_time)} · ${price(p.entry_price)} → ${price(p.exit_price)}</div>
       <div class="badges"><span class="${cls(p.move_pct)}">${pct(p.move_pct)}</span>
         <span class="badge ${p.has_journal ? 'on' : ''}">일지</span><span class="badge ${p.has_review ? 'on' : ''}">리뷰</span></div>
@@ -237,17 +255,17 @@ async function openPosition(pid) {
   const data = await api(`/api/position/${encodeURIComponent(pid)}`);
   state.pos = data;
   const p = data.position;
-  $('#pos-title').innerHTML = `${esc(p.symbol)} <span class="side ${p.side}">${sideKo(p.side)}</span>
+  $('#pos-title').innerHTML = `${esc(p.symbol)} <span class="side ${p.side}">${sideKo(p.side)}</span>${multi() && data.journal?.trader ? `<span class="who">${esc(data.journal.trader)}</span>` : ''}
     <span class="muted">${mdhm(p.open_time)} → ${mdhm(p.close_time)}</span>`;
+  $('#pos-pnl').innerHTML = `<div class="${cls(p.pnl)}">${arrow(p.pnl)}${signed(p.pnl)} <span class="small">USDT</span></div>`;
   const stat = (k, v, c = '') => `<div class="stat"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`;
   $('#pos-stats').innerHTML = [
-    stat('실현 손익', `${signed(p.pnl, 4)} USDT`, cls(p.pnl)),
-    stat('가격 변동', pct(p.move_pct), cls(p.move_pct)),
-    stat('평단가 (평균 진입가)', price(p.entry_price)),
+    stat('평단가', price(p.entry_price)),
     stat('평균 청산가', price(p.exit_price)),
-    stat('최대 규모', `${p.max_size.toLocaleString()}계약 · ${p.notional.toLocaleString('ko-KR', { maximumFractionDigits: 0 })} USDT`),
+    stat('가격 변동', arrow(p.move_pct) + pct(p.move_pct), cls(p.move_pct)),
+    stat('최대 규모', `${p.max_size.toLocaleString()}계약<br><span class="muted small">${p.notional.toLocaleString('ko-KR', { maximumFractionDigits: 0 })} USDT</span>`),
     stat('보유 시간', duration(p.close_time - p.open_time)),
-    stat('수수료 / 펀딩', `${signed(p.pnl_fee, 4)} / ${signed(p.pnl_fund, 4)}`),
+    stat('수수료 / 펀딩', `${signed(p.pnl_fee, 2)} / ${signed(p.pnl_fund, 2)}`),
   ].join('');
 
   // 일지
@@ -256,24 +274,35 @@ async function openPosition(pid) {
   for (const k of ['reason', 'setup', 'plan', 'emotion', 'reflection', 'tags']) form.elements[k].value = j[k] || '';
   setRating(j.rating || 0);
   setTrader(j.trader || '');
-  $('#save-state').textContent = j.updated_at ? `저장됨 ${mdhm(j.updated_at)}` : '';
+  state.dirty = false;
+  $('#save-state').textContent = j.updated_at && (j.reason || j.reflection || j.plan) ? `저장됨 ${mdhm(j.updated_at)}` : '';
   renderFills();
   renderReviews();
   $('#manual-review-text').value = '';
   $('#manual-review').open = false;
 
+  const wasOpen = !$('#drawer').hidden;
+  if (!wasOpen) state.opener = document.activeElement;
   $('#drawer').hidden = false;
   $('#drawer-backdrop').hidden = false;
+  $('#drawer-body').scrollTop = 0;
   document.body.style.overflow = 'hidden';
   drawChart(state.interval);
+  if (!wasOpen) $('#drawer-close').focus({ preventScroll: true });
 }
 
 function closeDrawer() {
   $('#drawer').hidden = true;
   $('#drawer-backdrop').hidden = true;
+  $('#drawer').style.transform = '';
+  $('#drawer').style.transition = '';
   document.body.style.overflow = '';
   if (state.chart) { state.chart.remove(); state.chart = null; }
   state.pos = null;
+  // 포커스를 열었던 자리로 돌려놓기 (화면 읽기/키보드 사용자)
+  const back = state.opener;
+  state.opener = null;
+  if (back && document.contains(back)) back.focus({ preventScroll: true });
 }
 
 function renderFills() {
@@ -341,8 +370,10 @@ function setRating(n) {
     b.type = 'button';
     b.textContent = '★';
     b.className = i <= n ? 'on' : '';
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(i === n));
     b.setAttribute('aria-label', `${i}점`);
-    b.addEventListener('click', () => setRating(i === n ? 0 : i));
+    b.addEventListener('click', () => { setRating(i === n ? 0 : i); markDirty(); });
     box.appendChild(b);
   }
 }
@@ -353,7 +384,8 @@ const TZ_SHIFT = (ts) => { const p = tzParts(ts); return Math.round(Date.UTC(p.y
 
 function drawChart(iv) {
   state.interval = iv;
-  document.querySelectorAll('#chart-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.iv === iv));
+  document.querySelectorAll('#chart-tabs button').forEach((b) => { b.classList.toggle('active', b.dataset.iv === iv); b.setAttribute('aria-pressed', String(b.dataset.iv === iv)); });
+  $('#chart').setAttribute('aria-label', `${{ '7d': '주봉', '1d': '일봉', '15m': '15분봉', '5m': '5분봉', '1m': '1분봉' }[iv]} 차트. 평단가 ${price(state.pos.position.entry_price)}, 평균 청산가 ${price(state.pos.position.exit_price)}`);
   const el = $('#chart');
   if (state.chart) { state.chart.remove(); state.chart = null; }
   const rows = state.pos.candles[iv] || [];
@@ -444,6 +476,8 @@ async function route() {
   let day = null;
   if (first && /^\d{4}-\d{2}-\d{2}$/.test(first)) { day = first; month = first.slice(0, 7); }
   else if (first && /^\d{4}-\d{2}$/.test(first)) month = first;
+  if (!(await flushJournal())) return;
+  if (state.dayStale && !pid) { state.dayStale = false; state.month = null; state.day = null; }
   try {
     if (month !== state.month) { state.day = null; await loadMonth(month); }
     if (day && day !== state.day) await loadDay(day);
@@ -465,19 +499,64 @@ $('#drawer-backdrop').addEventListener('click', back);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#drawer').hidden && !document.querySelector('dialog[open]')) back(); });
 $('#chart-tabs').addEventListener('click', (e) => { const iv = e.target.dataset?.iv; if (iv) drawChart(iv); });
 
-async function saveJournal() {
+// ---------- 일지 자동 저장 ----------
+let saveTimer = null, saving = null;
+function markDirty() {
+  if (!state.pos) return;
+  state.dirty = true;
+  $('#save-state').textContent = '입력 중…';
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => saveJournal().catch((e) => { $('#save-state').textContent = '저장 실패 — 다시 시도해요'; toast(e.message, true); }), 1500);
+}
+function journalBody() {
   const f = $('#journal-form').elements;
   const body = { rating: state.rating, trader: state.trader };
   for (const k of ['reason', 'setup', 'plan', 'emotion', 'reflection', 'tags']) body[k] = f[k].value;
-  const r = await api(`/api/position/${encodeURIComponent(state.pos.position.id)}/journal`, { method: 'PUT', body });
-  if (r.trader && r.trader !== state.trader) setTrader(r.trader);
-  $('#save-state').textContent = '저장됨 방금';
-  if (state.day) loadDay(state.day);
+  return body;
 }
+async function saveJournal() {
+  clearTimeout(saveTimer);
+  if (saving) await saving.catch(() => {});
+  if (!state.pos) return;
+  const pid = state.pos.position.id, body = journalBody();
+  state.dirty = false;
+  $('#save-state').textContent = '저장 중…';
+  saving = api(`/api/position/${encodeURIComponent(pid)}/journal`, { method: 'PUT', body });
+  try {
+    const r = await saving;
+    if (state.pos?.position.id === pid) {
+      if (r.trader && r.trader !== state.trader) setTrader(r.trader);
+      $('#save-state').textContent = `저장됨 ${hm(Date.now() / 1000)}`;
+    }
+    state.dayStale = true;
+  } catch (e) { state.dirty = true; throw e; }
+  finally { saving = null; }
+}
+// 닫거나 다른 화면으로 가기 전에 남은 내용 저장
+async function flushJournal() {
+  if (state.pos && (state.dirty || saving)) {
+    try { await saveJournal(); } catch (e) { toast('일지 저장 실패: ' + e.message, true); return false; }
+  }
+  return true;
+}
+$('#journal-form').addEventListener('input', markDirty);
 $('#journal-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   try { await saveJournal(); toast('일지를 저장했습니다'); } catch (err) { toast(err.message, true); }
 });
+$('#btn-save').addEventListener('click', async () => {
+  try { await saveJournal(); toast('일지를 저장했습니다'); } catch (err) { toast(err.message, true); }
+});
+// 앱 전환·화면 끄기 직전에도 저장 (keepalive 로 페이지가 닫혀도 전송)
+function emergencySave() {
+  if (!state.pos || !state.dirty) return;
+  state.dirty = false;
+  fetch(`/api/position/${encodeURIComponent(state.pos.position.id)}/journal`, {
+    method: 'PUT', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(journalBody()) });
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') emergencySave(); });
+window.addEventListener('pagehide', emergencySave);
+window.addEventListener('beforeunload', (e) => { if (state.dirty) { emergencySave(); } });
 
 $('#btn-review').addEventListener('click', async (e) => {
   const btn = e.currentTarget;
@@ -485,6 +564,7 @@ $('#btn-review').addEventListener('click', async (e) => {
   btn.innerHTML = '<span class="spinner"></span>리뷰 작성 중… (최대 1~2분)';
   try {
     await saveJournal(); // 일지부터 저장해서 최신 내용으로 리뷰
+    $('#reviews').scrollIntoView({ behavior: 'smooth', block: 'start' });
     const r = await api(`/api/position/${encodeURIComponent(state.pos.position.id)}/review`, { method: 'POST' });
     state.pos.reviews.unshift(r);
     renderReviews();
@@ -561,6 +641,16 @@ function statTable(title, list, note = '') {
         <td class="barcell"><div class="pbar">${bar}</div></td></tr>`;
     }).join('')}</tbody></table>`;
 }
+function compareCards(list) {
+  if (!list?.length) return '';
+  const order = [...state.status.traders, '미지정'];
+  list = [...list].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+  return `<h3 class="stat-sec">사람별 비교</h3><div class="compare" style="--n:${list.length}">${list.map((x) => `
+    <div class="cmp"><div class="who-name">${esc(x.key)}</div>
+      <div class="v ${cls(x.pnl)}">${arrow(x.pnl)}${signed(x.pnl)}</div>
+      <div class="muted small">${x.trades}건 · ${x.win_rate == null ? '–' : x.win_rate.toFixed(0) + '%'} 승</div>
+      <div class="muted small">손익비 ${x.profit_factor == null ? '–' : x.profit_factor.toFixed(2)}</div></div>`).join('')}</div>`;
+}
 async function loadStats() {
   const q = new URLSearchParams();
   if (statsState.range === 'month') q.set('month', state.month); else q.set('days', statsState.range);
@@ -568,8 +658,8 @@ async function loadStats() {
   document.querySelectorAll('#stats-range button').forEach((b) => b.classList.toggle('active', b.dataset.r === statsState.range));
   const tb = $('#stats-trader');
   tb.hidden = !multi();
-  if (multi()) tb.innerHTML = [['', '전체'], ...state.status.traders.map((n) => [n, n])].map(([v, l]) =>
-    `<button type="button" data-v="${esc(v)}" class="${v === (statsState.trader || '') ? 'active' : ''}">${esc(l)}</button>`).join('');
+  if (multi()) tb.innerHTML = [['', '모두 합계'], ...state.status.traders.map((n) => [n, n])].map(([v, l]) =>
+    `<button type="button" data-v="${esc(v)}" aria-pressed="${v === (statsState.trader || '')}" class="${v === (statsState.trader || '') ? 'active' : ''}">${esc(l)}</button>`).join('');
   const d = await api('/api/stats?' + q);
   const o = d.overall;
   if (!o.trades) {
@@ -581,13 +671,13 @@ async function loadStats() {
   const k = (label, v, c = '') => `<div><div class="k">${label}</div><div class="v ${c}">${v}</div></div>`;
   const f = (v, dg = 2) => (v == null ? '–' : signed(v, dg));
   $('#stats-body').innerHTML = `<div class="kpis">
-      ${k('순손익', f(o.pnl), cls(o.pnl))}${k('매매 수', o.trades)}${k('승률', o.win_rate.toFixed(0) + '%')}
+      ${k('순손익', arrow(o.pnl) + f(o.pnl), cls(o.pnl))}${k('매매 수', o.trades)}${k('승률', o.win_rate.toFixed(0) + '%')}
       ${k('손익비', o.profit_factor == null ? '–' : o.profit_factor.toFixed(2), o.profit_factor >= 1 ? 'up' : 'down')}
       ${k('평균 수익', f(o.avg_win), 'up')}${k('평균 손실', f(o.avg_loss), 'down')}
       ${k('최대 연속 손실', o.max_loss_streak + '건')}${k('최대 낙폭', f(-o.max_drawdown), 'down')}
       ${k('수수료', f(o.fees))}${k('펀딩', f(o.funding))}${k('최고 매매', f(o.best), 'up')}${k('최악 매매', f(o.worst), 'down')}
     </div>`
-    + (multi() && !statsState.trader ? statTable('사람별', d.by_trader) : '')
+    + (multi() && !statsState.trader ? compareCards(d.by_trader) : '')
     + statTable('종목별', d.by_symbol, '손익 낮은 순')
     + statTable('롱 / 숏', d.by_side)
     + statTable('보유 시간', d.by_hold)
@@ -598,7 +688,7 @@ async function loadStats() {
     + statTable('내가 매긴 점수', d.by_rating);
 }
 $('#btn-stats').addEventListener('click', async () => {
-  if (statsState.trader === null) statsState.trader = state.traderFilter && state.traderFilter !== TRADER_NONE ? state.traderFilter : '';
+  if (statsState.trader === null) statsState.trader = '';  // 처음엔 모두 합계
   $('#stats-dialog').showModal();
   try { await loadStats(); } catch (err) { toast(err.message, true); }
 });
@@ -780,6 +870,56 @@ $('#owner-name-save').addEventListener('click', async () => {
 });
 $('#btn-logout').addEventListener('click', async () => { await api('/api/logout', { method: 'POST' }); location.href = '/login'; });
 if (localStorage.getItem('redUp')) document.body.classList.add('red-up');
+
+// ---------- 휴대폰 하단 탭 ----------
+function setTab(tab) {
+  document.querySelectorAll('#tabbar button').forEach((b) => {
+    const on = b.dataset.tab === tab;
+    b.classList.toggle('active', on);
+    if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+}
+$('#tabbar').addEventListener('click', (e) => {
+  const tab = e.target.closest('button')?.dataset.tab;
+  if (!tab) return;
+  document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+  setTab(tab);
+  if (tab === 'cal') window.scrollTo({ top: 0, behavior: 'smooth' });
+  else $({ stats: '#btn-stats', rules: '#btn-rules', settings: '#btn-settings' }[tab]).click();
+});
+document.querySelectorAll('dialog').forEach((d) => d.addEventListener('close', () => setTab('cal')));
+
+// ---------- 스와이프 ----------
+// 달력: 좌우로 밀면 이전/다음 달
+(() => {
+  let x0 = null, y0 = 0;
+  const g = $('#calendar');
+  g.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+  g.addEventListener('touchend', (e) => {
+    if (x0 === null) return;
+    const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
+    x0 = null;
+    if (Math.abs(dx) > 60 && Math.abs(dy) < 45) shiftMonth(dx < 0 ? 1 : -1);
+  }, { passive: true });
+})();
+// 상세 화면: 윗부분을 아래로 끌면 닫기
+(() => {
+  const head = $('#drawer-head'), dr = $('#drawer');
+  let y0 = null, dy = 0;
+  head.addEventListener('touchstart', (e) => { y0 = e.touches[0].clientY; dy = 0; dr.style.transition = 'none'; }, { passive: true });
+  head.addEventListener('touchmove', (e) => {
+    if (y0 === null) return;
+    dy = Math.max(0, e.touches[0].clientY - y0);
+    dr.style.transform = `translateY(${dy}px)`;
+  }, { passive: true });
+  head.addEventListener('touchend', () => {
+    if (y0 === null) return;
+    y0 = null;
+    dr.style.transition = 'transform .18s ease-out';
+    if (dy > 90) { dr.style.transform = 'translateY(100%)'; setTimeout(back, 170); }
+    else dr.style.transform = '';
+  });
+})();
 
 window.addEventListener('hashchange', route);
 loadStatus().then(route).catch((e) => toast(e.message, true));
