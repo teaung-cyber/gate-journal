@@ -1,0 +1,501 @@
+const $ = (s, el = document) => el.querySelector(s);
+const state = {
+  month: null,          // "YYYY-MM"
+  day: null,            // "YYYY-MM-DD"
+  status: null,
+  pos: null,            // 현재 열린 포지션 상세
+  interval: '15m',
+  chart: null,
+  rating: 0,
+};
+
+// ---------- 유틸 ----------
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: { 'Content-Type': 'application/json' },
+    ...opts,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+  });
+  if (res.status === 401 && path !== '/api/settings/password') { location.href = '/login'; throw new Error('로그인이 필요합니다'); }
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { msg = (await res.json()).detail || msg; } catch {}
+    throw new Error(msg);
+  }
+  const ct = res.headers.get('content-type') || '';
+  return ct.includes('json') ? res.json() : res.text();
+}
+const pad = (n) => String(n).padStart(2, '0');
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+// 시간은 서버 설정 시간대(기본 Asia/Seoul)로 표시 — 캘린더 날짜 묶음과 맞추기 위해
+let fmt = null;
+function tzParts(ts) {
+  if (!fmt) fmt = new Intl.DateTimeFormat('en-US', { timeZone: state.status?.timezone || undefined, hourCycle: 'h23',
+    year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
+  const o = {};
+  for (const p of fmt.formatToParts(new Date(ts * 1000))) o[p.type] = Number(p.value);
+  return o;
+}
+const hm = (ts) => { const p = tzParts(ts); return `${pad(p.hour)}:${pad(p.minute)}`; };
+const mdhm = (ts) => { const p = tzParts(ts); return `${p.month}/${p.day} ${pad(p.hour)}:${pad(p.minute)}`; };
+const todayKey = () => { const p = tzParts(Date.now() / 1000); return `${p.year}-${pad(p.month)}-${pad(p.day)}`; };
+const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : 'muted');
+const signed = (v, digits = 2) => (v > 0 ? '+' : '') + v.toLocaleString('ko-KR', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const short = (v) => { const a = Math.abs(v); const t = a >= 1000 ? (a / 1000).toFixed(1) + 'k' : a >= 100 ? a.toFixed(0) : a.toFixed(1); return (v > 0 ? '+' : v < 0 ? '-' : '') + t; };
+const pct = (v) => (v === null || v === undefined ? '' : signed(v, 2) + '%');
+const price = (v) => v >= 1000 ? v.toLocaleString('ko-KR', { maximumFractionDigits: 2 }) : v >= 1 ? v.toFixed(4).replace(/0+$/, '').replace(/\.$/, '') : v.toPrecision(5);
+const sideKo = (s) => (s === 'long' ? '롱' : '숏');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function duration(sec) {
+  const m = Math.round(sec / 60);
+  if (m < 60) return `${m}분`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h}시간 ${m % 60}분`;
+  return `${Math.floor(h / 24)}일 ${h % 24}시간`;
+}
+function toast(msg, error = false) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = 'toast' + (error ? ' error' : '');
+  t.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => (t.hidden = true), error ? 6000 : 2500);
+}
+function cssVar(name) { return getComputedStyle(document.body).getPropertyValue(name).trim(); }
+
+// 아주 작은 마크다운 렌더러 (리뷰 표시용)
+function md(src) {
+  const lines = esc(src).split('\n');
+  let html = '', list = null;
+  const inline = (s) => s.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`(.+?)`/g, '<code>$1</code>');
+  const close = () => { if (list) { html += `</${list}>`; list = null; } };
+  for (const raw of lines) {
+    const l = raw.trimEnd();
+    let m;
+    if ((m = l.match(/^#{1,4}\s+(.*)/))) { close(); html += `<h3>${inline(m[1])}</h3>`; }
+    else if ((m = l.match(/^\s*[-*]\s+(.*)/))) { if (list !== 'ul') { close(); html += '<ul>'; list = 'ul'; } html += `<li>${inline(m[1])}</li>`; }
+    else if ((m = l.match(/^\s*\d+[.)]\s+(.*)/))) { if (list !== 'ol') { close(); html += '<ol>'; list = 'ol'; } html += `<li>${inline(m[1])}</li>`; }
+    else if (!l.trim()) { close(); }
+    else { close(); html += `<p>${inline(l)}</p>`; }
+  }
+  close();
+  return html;
+}
+
+// ---------- 상태 / 상단 ----------
+async function loadStatus() {
+  state.status = await api('/api/status');
+  const s = state.status;
+  const last = s.last_sync ? `동기화 ${mdhm(s.last_sync)}` : '아직 동기화 안 함';
+  const auto = s.auto_sync_minutes ? ` · 자동 ${s.auto_sync_minutes >= 60 ? s.auto_sync_minutes / 60 + '시간' : s.auto_sync_minutes + '분'}마다` : '';
+  const autoErr = s.auto_sync?.last_error ? ' · ⚠ 자동 동기화 오류' : '';
+  $('#status-line').textContent = `포지션 ${s.positions}건 · ${last}${auto}${autoErr}`;
+  $('#status-line').title = s.auto_sync?.last_error || '';
+  $('#review-hint').textContent = s.has_claude
+    ? `리뷰 생성 시 ${s.model} 를 사용합니다 (1건당 대략 0.05~0.1달러).`
+    : 'Claude API 키가 없어서 리뷰 생성 버튼은 꺼져 있습니다. "프롬프트 복사" → claude.ai 대화창에 붙여넣기 → 받은 리뷰를 아래에 붙여넣어 저장하세요.';
+  $('#btn-review').disabled = !s.has_claude;
+  if (s.has_claude) loadUsage();
+}
+
+const usd = (v) => '$' + (v >= 10 ? (v ?? 0).toFixed(1).replace(/\.0$/, '') : (v ?? 0).toFixed(2));
+async function loadUsage() {
+  const u = state.usage = await api('/api/usage');
+  const b = $('#btn-usage');
+  b.hidden = false;
+  const ratio = u.budget_usd ? u.cost_usd / u.budget_usd : 0;
+  b.innerHTML = `<span class="usage-label">리뷰 비용 </span>${usd(u.cost_usd)}<span class="muted"> / ${usd(u.budget_usd)}</span>`;
+  b.classList.toggle('warn', ratio >= 0.8);
+  const left = Math.max(0, u.budget_usd - u.cost_usd);
+  const est = u.avg_usd ? Math.floor(left / u.avg_usd) : null;
+  $('#review-hint').textContent = `리뷰 생성 시 ${state.status.model} 를 사용합니다. 이번 달 ${u.reviews}건 · ${usd(u.cost_usd)} 사용`
+    + (u.avg_usd ? ` · 건당 평균 ${usd(u.avg_usd)} · 예산 안에서 약 ${est}건 더 가능` : ' (1건당 대략 $0.05~0.1)');
+}
+
+// ---------- 캘린더 ----------
+async function loadMonth(month) {
+  state.month = month;
+  const [y, m] = month.split('-').map(Number);
+  $('#month-title').textContent = `${y}년 ${m}월`;
+  const data = await api(`/api/calendar?month=${month}`);
+  const s = data.summary;
+  $('#month-summary').innerHTML = `
+    <div><div class="k">월 손익 (USDT)</div><div class="v ${cls(s.pnl)}">${signed(s.pnl)}</div></div>
+    <div><div class="k">월 수익률</div><div class="v ${cls(s.pnl)}">${s.pct === null ? '–' : pct(s.pct)}</div></div>
+    <div><div class="k">매매 수</div><div class="v">${s.trades}</div></div>
+    <div><div class="k">승률</div><div class="v">${s.win_rate === null ? '–' : s.win_rate.toFixed(0) + '%'}</div></div>
+    <div><div class="k">수익일 / 손실일</div><div class="v"><span class="up">${s.green_days}</span> / <span class="down">${s.red_days}</span></div></div>`;
+
+  const grid = $('#calendar');
+  grid.innerHTML = '';
+  const first = new Date(y, m - 1, 1);
+  const lead = (first.getDay() + 6) % 7; // 월요일 시작
+  const nDays = new Date(y, m, 0).getDate();
+  const today = todayKey();
+  for (let i = 0; i < lead; i++) grid.insertAdjacentHTML('beforeend', '<div class="day blank"></div>');
+  for (let d = 1; d <= nDays; d++) {
+    const key = `${month}-${pad(d)}`;
+    const e = data.days[key];
+    const el = document.createElement(e ? 'button' : 'div');
+    el.className = 'day' + (key === today ? ' today' : '') + (key === state.day ? ' selected' : '');
+    el.dataset.day = key;
+    el.innerHTML = `<span class="d">${d}</span>`;
+    if (e) {
+      if (e.unwritten) el.insertAdjacentHTML('beforeend', `<span class="todo" title="일지 미작성 ${e.unwritten}건"></span>`);
+      el.classList.add('has', e.pnl > 0 ? 'pos' : e.pnl < 0 ? 'neg' : 'flat');
+      el.title = e.symbols.join(', ') + (e.unwritten ? ` · 일지 미작성 ${e.unwritten}건` : '');
+      el.innerHTML += `
+        <span class="cnt">${e.count}건 · ${e.wins}승</span>
+        <span class="pnl ${cls(e.pnl)}"><span class="full">${signed(e.pnl)}</span><span class="short">${short(e.pnl)}</span></span>
+        ${e.pct === null ? '' : `<span class="pct ${cls(e.pnl)}">${pct(e.pct)}</span>`}`;
+      el.addEventListener('click', () => selectDay(key));
+    }
+    grid.appendChild(el);
+  }
+}
+
+function shiftMonth(delta) {
+  const [y, m] = state.month.split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  location.hash = `#/${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+}
+
+// ---------- 날짜별 매매 ----------
+async function selectDay(day) {
+  location.hash = `#/${day}`;
+}
+
+async function loadDay(day) {
+  state.day = day;
+  document.querySelectorAll('.day.selected').forEach((el) => el.classList.remove('selected'));
+  document.querySelector(`.day[data-day="${day}"]`)?.classList.add('selected');
+  const data = await api(`/api/day/${day}`);
+  const panel = $('#day-panel');
+  if (window.matchMedia('(max-width: 960px)').matches) requestAnimationFrame(() => panel.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  const total = data.positions.reduce((a, p) => a + p.pnl, 0);
+  const [, m, d] = day.split('-');
+  panel.innerHTML = `<h2><span>${Number(m)}월 ${Number(d)}일 매매</span><span class="${cls(total)}">${signed(total)} USDT</span></h2>`;
+  if (!data.positions.length) {
+    panel.innerHTML += '<div class="empty">이 날 청산된 포지션이 없습니다.</div>';
+    return;
+  }
+  for (const p of data.positions) {
+    const b = document.createElement('button');
+    b.className = 'trade';
+    b.innerHTML = `
+      <div><span class="name">${esc(p.symbol)}</span><span class="side ${p.side}">${sideKo(p.side)}</span></div>
+      <div class="pnl ${cls(p.pnl)}">${signed(p.pnl)} <span class="small">USDT</span></div>
+      <div class="meta">${hm(p.open_time)} → ${hm(p.close_time)} · ${duration(p.close_time - p.open_time)} · ${price(p.entry_price)} → ${price(p.exit_price)}</div>
+      <div class="badges"><span class="${cls(p.move_pct)}">${pct(p.move_pct)}</span>
+        <span class="badge ${p.has_journal ? 'on' : ''}">일지</span><span class="badge ${p.has_review ? 'on' : ''}">리뷰</span></div>`;
+    b.addEventListener('click', () => (location.hash = `#/${day}/${encodeURIComponent(p.id)}`));
+    panel.appendChild(b);
+  }
+}
+
+// ---------- 포지션 상세 ----------
+async function openPosition(pid) {
+  const data = await api(`/api/position/${encodeURIComponent(pid)}`);
+  state.pos = data;
+  const p = data.position;
+  $('#pos-title').innerHTML = `${esc(p.symbol)} <span class="side ${p.side}">${sideKo(p.side)}</span>
+    <span class="muted">${mdhm(p.open_time)} → ${mdhm(p.close_time)}</span>`;
+  const stat = (k, v, c = '') => `<div class="stat"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`;
+  $('#pos-stats').innerHTML = [
+    stat('실현 손익', `${signed(p.pnl, 4)} USDT`, cls(p.pnl)),
+    stat('가격 변동', pct(p.move_pct), cls(p.move_pct)),
+    stat('평균 진입가', price(p.entry_price)),
+    stat('평균 청산가', price(p.exit_price)),
+    stat('최대 규모', `${p.max_size.toLocaleString()}계약 · ${p.notional.toLocaleString('ko-KR', { maximumFractionDigits: 0 })} USDT`),
+    stat('보유 시간', duration(p.close_time - p.open_time)),
+    stat('수수료 / 펀딩', `${signed(p.pnl_fee, 4)} / ${signed(p.pnl_fund, 4)}`),
+  ].join('');
+
+  // 일지
+  const j = data.journal || {};
+  const form = $('#journal-form');
+  for (const k of ['reason', 'setup', 'plan', 'emotion', 'reflection', 'tags']) form.elements[k].value = j[k] || '';
+  setRating(j.rating || 0);
+  $('#save-state').textContent = j.updated_at ? `저장됨 ${mdhm(j.updated_at)}` : '';
+  renderReviews();
+  $('#manual-review-text').value = '';
+  $('#manual-review').open = false;
+
+  $('#drawer').hidden = false;
+  $('#drawer-backdrop').hidden = false;
+  document.body.style.overflow = 'hidden';
+  drawChart(state.interval);
+}
+
+function closeDrawer() {
+  $('#drawer').hidden = true;
+  $('#drawer-backdrop').hidden = true;
+  document.body.style.overflow = '';
+  if (state.chart) { state.chart.remove(); state.chart = null; }
+  state.pos = null;
+}
+
+function renderReviews() {
+  const box = $('#reviews');
+  const list = state.pos.reviews;
+  box.innerHTML = list.length ? '' : '<p class="muted small">아직 리뷰가 없습니다.</p>';
+  for (const r of list) {
+    box.insertAdjacentHTML('beforeend',
+      `<div class="review"><div class="meta">${mdhm(r.created_at)} · ${esc(r.model || '')}${r.cost_usd != null
+        ? ` · ${usd(r.cost_usd)} (입력 ${(r.input_tokens / 1000).toFixed(1)}k · 출력 ${(r.output_tokens / 1000).toFixed(1)}k 토큰)` : ''}</div>${md(r.content)}</div>`);
+  }
+}
+
+function setRating(n) {
+  state.rating = n;
+  const box = $('#rating');
+  box.innerHTML = '<span class="muted small" style="margin-right:6px">내 점수</span>';
+  for (let i = 1; i <= 5; i++) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = '★';
+    b.className = i <= n ? 'on' : '';
+    b.setAttribute('aria-label', `${i}점`);
+    b.addEventListener('click', () => setRating(i === n ? 0 : i));
+    box.appendChild(b);
+  }
+}
+
+// ---------- 차트 ----------
+// 차트 라이브러리는 UTC로 그리므로, 설정 시간대만큼 밀어서 표시
+const TZ_SHIFT = (ts) => { const p = tzParts(ts); return Math.round(Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) / 1000); };
+
+function drawChart(iv) {
+  state.interval = iv;
+  document.querySelectorAll('#chart-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.iv === iv));
+  const el = $('#chart');
+  if (state.chart) { state.chart.remove(); state.chart = null; }
+  const rows = state.pos.candles[iv] || [];
+  if (!rows.length) { el.innerHTML = '<div class="empty muted" style="padding:60px;text-align:center">이 구간의 캔들 데이터가 없습니다.</div>'; return; }
+  el.innerHTML = '';
+
+  const up = cssVar('--up'), down = cssVar('--down');
+  const chart = LightweightCharts.createChart(el, {
+    autoSize: true,
+    layout: { background: { color: cssVar('--panel') }, textColor: '#9aa3b2', fontSize: 11 },
+    grid: { vertLines: { color: '#222733' }, horzLines: { color: '#222733' } },
+    rightPriceScale: { borderColor: '#2a2f3a' },
+    timeScale: { borderColor: '#2a2f3a', timeVisible: iv === '15m', secondsVisible: false },
+    crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+    localization: { locale: 'ko-KR' },
+  });
+  state.chart = chart;
+  const series = chart.addCandlestickSeries({
+    upColor: up, downColor: down, borderUpColor: up, borderDownColor: down, wickUpColor: up, wickDownColor: down,
+  });
+  series.setData(rows.map((r) => ({ time: TZ_SHIFT(r.t), open: r.o, high: r.h, low: r.l, close: r.c })));
+  const vol = chart.addHistogramSeries({ priceScaleId: 'vol', priceFormat: { type: 'volume' } });
+  chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+  vol.setData(rows.map((r) => ({ time: TZ_SHIFT(r.t), value: r.v, color: r.c >= r.o ? up + '55' : down + '55' })));
+
+  const p = state.pos.position;
+  // 체결 시각이 들어 있는 캔들에 마커 표시
+  const barTime = (ts) => {
+    let best = rows[0].t;
+    for (const r of rows) { if (r.t <= ts) best = r.t; else break; }
+    return TZ_SHIFT(best);
+  };
+  const fills = state.pos.fills.length ? state.pos.fills : [
+    { t: p.open_time, size: p.side === 'long' ? 1 : -1, price: p.entry_price },
+    { t: p.close_time, size: p.side === 'long' ? -1 : 1, price: p.exit_price },
+  ];
+  const markers = fills.map((f) => {
+    const buy = f.size > 0;
+    const opening = (p.side === 'long') === buy;
+    return {
+      time: barTime(f.t),
+      position: buy ? 'belowBar' : 'aboveBar',
+      color: buy ? up : down,
+      shape: buy ? 'arrowUp' : 'arrowDown',
+      text: `${opening ? '진입' : '청산'} ${price(f.price)}`,
+    };
+  }).sort((a, b) => a.time - b.time);
+  series.setMarkers(markers);
+  series.createPriceLine({ price: p.entry_price, color: '#c9d1e0', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Solid, title: '진입' });
+  series.createPriceLine({ price: p.exit_price, color: p.pnl >= 0 ? up : down, lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, title: '청산' });
+
+  // 처음 보이는 구간: 진입 전후
+  const span = { '15m': [6 * 3600, 3 * 3600], '1d': [90 * 86400, 12 * 86400], '7d': [80 * 7 * 86400, 6 * 7 * 86400] }[iv];
+  const from = Math.max(rows[0].t, p.open_time - span[0]);
+  const to = Math.min(rows[rows.length - 1].t, p.close_time + span[1]);
+  requestAnimationFrame(() => chart.timeScale().setVisibleRange({ from: TZ_SHIFT(from), to: TZ_SHIFT(to) }));
+}
+
+// ---------- 라우팅 (#/YYYY-MM, #/YYYY-MM-DD, #/YYYY-MM-DD/포지션ID) ----------
+async function route() {
+  const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  let [first, pid] = parts;
+  let month = todayKey().slice(0, 7);
+  let day = null;
+  if (first && /^\d{4}-\d{2}-\d{2}$/.test(first)) { day = first; month = first.slice(0, 7); }
+  else if (first && /^\d{4}-\d{2}$/.test(first)) month = first;
+  try {
+    if (month !== state.month) { state.day = null; await loadMonth(month); }
+    if (day && day !== state.day) await loadDay(day);
+    if (!day) { state.day = null; $('#day-panel').innerHTML = '<div class="empty">날짜를 누르면 그날의 매매가 나옵니다.</div>'; document.querySelectorAll('.day.selected').forEach((el) => el.classList.remove('selected')); }
+    if (pid) await openPosition(decodeURIComponent(pid));
+    else if (!$('#drawer').hidden) closeDrawer();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+// ---------- 이벤트 ----------
+$('#prev-month').addEventListener('click', () => shiftMonth(-1));
+$('#next-month').addEventListener('click', () => shiftMonth(1));
+$('#this-month').addEventListener('click', () => (location.hash = `#/${todayKey().slice(0, 7)}`));
+const back = () => (location.hash = state.day ? `#/${state.day}` : `#/${state.month}`);
+$('#drawer-close').addEventListener('click', back);
+$('#drawer-backdrop').addEventListener('click', back);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#drawer').hidden && !document.querySelector('dialog[open]')) back(); });
+$('#chart-tabs').addEventListener('click', (e) => { const iv = e.target.dataset?.iv; if (iv) drawChart(iv); });
+
+async function saveJournal() {
+  const f = $('#journal-form').elements;
+  const body = { rating: state.rating };
+  for (const k of ['reason', 'setup', 'plan', 'emotion', 'reflection', 'tags']) body[k] = f[k].value;
+  await api(`/api/position/${encodeURIComponent(state.pos.position.id)}/journal`, { method: 'PUT', body });
+  $('#save-state').textContent = '저장됨 방금';
+  if (state.day) loadDay(state.day);
+}
+$('#journal-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try { await saveJournal(); toast('일지를 저장했습니다'); } catch (err) { toast(err.message, true); }
+});
+
+$('#btn-review').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span>리뷰 작성 중… (최대 1~2분)';
+  try {
+    await saveJournal(); // 일지부터 저장해서 최신 내용으로 리뷰
+    const r = await api(`/api/position/${encodeURIComponent(state.pos.position.id)}/review`, { method: 'POST' });
+    state.pos.reviews.unshift(r);
+    renderReviews();
+    loadUsage();
+    toast(`리뷰 완료 · ${usd(r.cost_usd)}`);
+  } catch (err) { toast(err.message, true); }
+  btn.disabled = !state.status.has_claude;
+  btn.textContent = '리뷰 생성';
+});
+
+$('#btn-copy-prompt').addEventListener('click', async () => {
+  try {
+    const text = await api(`/api/position/${encodeURIComponent(state.pos.position.id)}/prompt`);
+    await navigator.clipboard.writeText(text);
+    toast('복사했습니다. claude.ai 대화창에 붙여넣으세요.');
+    $('#manual-review').open = true;
+  } catch (err) { toast('복사 실패: ' + err.message, true); }
+});
+
+$('#btn-save-manual').addEventListener('click', async () => {
+  const content = $('#manual-review-text').value.trim();
+  if (!content) return;
+  await api(`/api/position/${encodeURIComponent(state.pos.position.id)}/review/manual`, { method: 'POST', body: { content } });
+  state.pos.reviews.unshift({ content, model: 'claude.ai (붙여넣기)', created_at: Date.now() / 1000 });
+  renderReviews();
+  $('#manual-review-text').value = '';
+  $('#manual-review').open = false;
+  if (state.day) loadDay(state.day);
+});
+
+$('#btn-usage').addEventListener('click', async () => {
+  await loadUsage();
+  const u = state.usage;
+  const row = (k, v) => `<div class="kv"><span class="muted">${k}</span><b>${v}</b></div>`;
+  $('#usage-body').innerHTML = row('기간', u.month) + row('리뷰 수', `${u.reviews}건`) + row('사용 금액 (추정)', usd(u.cost_usd))
+    + row('건당 평균', u.avg_usd ? usd(u.avg_usd) : '–')
+    + row('토큰 (입력 / 출력)', `${(u.input_tokens / 1000).toFixed(0)}k / ${(u.output_tokens / 1000).toFixed(0)}k`)
+    + `<div class="bar"><div style="width:${Math.min(100, u.cost_usd / u.budget_usd * 100)}%"></div></div>`;
+  $('#usage-budget').value = u.budget_usd;
+  $('#usage-dialog').showModal();
+});
+$('#usage-save').addEventListener('click', async () => {
+  await api('/api/usage/budget', { method: 'PUT', body: { budget: Number($('#usage-budget').value) || 20 } });
+  loadUsage();
+});
+
+$('#btn-rules').addEventListener('click', async () => {
+  $('#rules-text').value = (await api('/api/rules')).rules || '';
+  $('#rules-dialog').showModal();
+});
+$('#rules-save').addEventListener('click', async () => {
+  await api('/api/rules', { method: 'PUT', body: { rules: $('#rules-text').value } });
+  toast('매매 원칙을 저장했습니다');
+});
+
+$('#btn-sync').addEventListener('click', () => {
+  const s = state.status;
+  $('#sync-desc').textContent = s.has_gate_keys
+    ? (s.last_sync ? '마지막 동기화 이후 청산된 포지션과 차트를 가져옵니다.' : '처음이면 최근 90일을 가져옵니다.')
+    : '설정에서 Gate.io API 키(읽기 전용)를 먼저 입력하세요.';
+  $('#sync-run').disabled = !s.has_gate_keys;
+  $('#sync-log').hidden = true;
+  $('#sync-dialog').showModal();
+});
+$('#sync-run').addEventListener('click', async (e) => {
+  e.preventDefault();
+  const btn = e.currentTarget;
+  const log = $('#sync-log');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span>가져오는 중…';
+  log.hidden = false;
+  log.textContent = '포지션과 차트를 받는 중입니다. 처음엔 몇 분 걸릴 수 있어요.';
+  try {
+    const days = $('#sync-full').checked ? Number($('#sync-days').value) : null;
+    const r = await api('/api/sync', { method: 'POST', body: { days } });
+    log.textContent = r.log.join('\n');
+    await loadStatus();
+    state.month = null;
+    await route();
+  } catch (err) { log.textContent = '오류: ' + err.message; }
+  btn.disabled = false;
+  btn.textContent = '시작';
+});
+
+$('#opt-red-up').addEventListener('change', (e) => {
+  document.body.classList.toggle('red-up', e.target.checked);
+  localStorage.setItem('redUp', e.target.checked ? '1' : '');
+  if (state.pos) drawChart(state.interval);
+});
+
+$('#btn-settings').addEventListener('click', async () => {
+  const s = await api('/api/settings');
+  const f = $('#settings-form').elements;
+  for (const k of ['gate_key', 'gate_secret', 'anthropic_key']) { f[k].value = ''; f[k].placeholder = s[k] || '미설정'; }
+  f.pw_current.value = ''; f.pw_new.value = '';
+  $('#pw-current-wrap').hidden = !s.auth;
+  $('#pw-title').textContent = s.auth ? '로그인 비밀번호 변경' : '로그인 비밀번호 설정 (서버에 올릴 때 필요)';
+  $('#btn-logout').hidden = !s.auth;
+  $('#opt-red-up').checked = document.body.classList.contains('red-up');
+  $('#settings-dialog').showModal();
+});
+$('#settings-save').addEventListener('click', async (e) => {
+  e.preventDefault();
+  const f = $('#settings-form').elements;
+  try {
+    const s = await api('/api/settings', { method: 'PUT', body: { gate_key: f.gate_key.value, gate_secret: f.gate_secret.value, anthropic_key: f.anthropic_key.value } });
+    for (const k of ['gate_key', 'gate_secret', 'anthropic_key']) { f[k].value = ''; f[k].placeholder = s[k] || '미설정'; }
+    await loadStatus();
+    toast('키를 저장했습니다');
+  } catch (err) { toast(err.message, true); }
+});
+$('#pw-save').addEventListener('click', async (e) => {
+  e.preventDefault();
+  const f = $('#settings-form').elements;
+  try {
+    await api('/api/settings/password', { method: 'PUT', body: { current: f.pw_current.value, new: f.pw_new.value } });
+    f.pw_current.value = ''; f.pw_new.value = '';
+    toast('비밀번호를 바꿨습니다');
+  } catch (err) { toast(err.message, true); }
+});
+$('#btn-logout').addEventListener('click', async () => { await api('/api/logout', { method: 'POST' }); location.href = '/login'; });
+if (localStorage.getItem('redUp')) document.body.classList.add('red-up');
+
+window.addEventListener('hashchange', route);
+loadStatus().then(route).catch((e) => toast(e.message, true));

@@ -1,0 +1,9 @@
+[Unit]
+Description=Check public IP for the trading journal every 2 minutes
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=2min
+
+[Install]
+WantedBy=timers.target

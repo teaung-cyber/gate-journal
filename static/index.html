@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#171a21">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="매매일지">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/icon-180.png">
+  <title>선물 매매일지</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/vendor/lightweight-charts.standalone.production.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">선물 매매일지 <span class="muted small" id="status-line"></span></div>
+    <div class="actions">
+      <button id="btn-usage" class="ghost usage" title="이번 달 Claude 리뷰 비용" hidden></button>
+      <button id="btn-rules" class="ghost">매매 원칙</button>
+      <button id="btn-settings" class="ghost" aria-label="설정">설정</button>
+      <button id="btn-sync">동기화</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="cal-wrap">
+      <div class="cal-head">
+        <button class="ghost icon" id="prev-month" aria-label="이전 달">‹</button>
+        <h1 id="month-title"></h1>
+        <button class="ghost icon" id="next-month" aria-label="다음 달">›</button>
+        <button class="ghost small" id="this-month">이번 달</button>
+      </div>
+      <div class="summary" id="month-summary"></div>
+      <div class="cal-grid weekdays">
+        <div>월</div><div>화</div><div>수</div><div>목</div><div>금</div><div class="sat">토</div><div class="sun">일</div>
+      </div>
+      <div class="cal-grid" id="calendar"></div>
+      <p class="muted small note"><span class="legend-dot"></span>일지 미작성 · 청산일 기준으로 묶이며, 수익률은 그날 시작 시점 선물 계정 잔고 대비입니다.</p>
+    </section>
+
+    <section class="day-panel" id="day-panel">
+      <div class="empty">날짜를 누르면 그날의 매매가 나옵니다.</div>
+    </section>
+  </main>
+
+  <!-- 포지션 상세 -->
+  <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+  <aside class="drawer" id="drawer" hidden aria-label="포지션 상세">
+    <div class="drawer-head">
+      <button class="ghost icon" id="drawer-close" aria-label="닫기">✕</button>
+      <div id="pos-title"></div>
+    </div>
+    <div class="drawer-body">
+      <div class="stats" id="pos-stats"></div>
+
+      <div class="card">
+        <div class="tabs" id="chart-tabs">
+          <button data-iv="7d">주봉</button>
+          <button data-iv="1d">일봉</button>
+          <button data-iv="15m" class="active">15분봉</button>
+        </div>
+        <div id="chart"></div>
+        <div class="muted small legend">▲▼ 체결 · 실선 평균 진입가 · 점선 평균 청산가</div>
+      </div>
+
+      <div class="card">
+        <h2>매매일지</h2>
+        <form id="journal-form">
+          <label>진입 근거 <textarea name="reason" rows="4" placeholder="왜 들어갔나요? 어떤 신호를 봤나요?"></textarea></label>
+          <div class="row2">
+            <label>셋업 <input name="setup" placeholder="예: 돌파 리테스트"></label>
+            <label>태그 <input name="tags" placeholder="쉼표로 구분"></label>
+          </div>
+          <label>손절 / 익절 계획 <textarea name="plan" rows="2"></textarea></label>
+          <label>감정 상태 <input name="emotion" placeholder="예: 차분 / 조급 / 복수심"></label>
+          <label>복기 (잘한 점 · 실수) <textarea name="reflection" rows="3"></textarea></label>
+          <div class="row-end">
+            <div class="rating" id="rating" role="radiogroup" aria-label="스스로 점수"></div>
+            <span class="muted small" id="save-state"></span>
+            <button type="submit">저장</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="review-head">
+          <h2>Claude 리뷰</h2>
+          <div class="actions">
+            <button class="ghost" id="btn-copy-prompt">프롬프트 복사</button>
+            <button id="btn-review">리뷰 생성</button>
+          </div>
+        </div>
+        <p class="muted small" id="review-hint"></p>
+        <details id="manual-review">
+          <summary class="small">claude.ai에서 받은 리뷰 붙여넣기</summary>
+          <textarea id="manual-review-text" rows="6" placeholder="리뷰 내용을 붙여넣으세요"></textarea>
+          <div class="row-end"><button class="ghost" id="btn-save-manual">저장</button></div>
+        </details>
+        <div id="reviews"></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 매매 원칙 -->
+  <dialog id="rules-dialog">
+    <form method="dialog" class="dialog-body">
+      <h2>내 매매 원칙</h2>
+      <p class="muted small">리뷰할 때 Claude가 이 원칙을 지켰는지 하나씩 확인합니다.</p>
+      <textarea id="rules-text" rows="10" placeholder="1. 손절가 없이 진입하지 않는다&#10;2. ..."></textarea>
+      <div class="row-end">
+        <button value="cancel" class="ghost">닫기</button>
+        <button id="rules-save" value="default">저장</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 동기화 -->
+  <dialog id="sync-dialog">
+    <form method="dialog" class="dialog-body">
+      <h2>Gate.io 동기화</h2>
+      <p class="muted small" id="sync-desc">마지막 동기화 이후 청산된 포지션과 차트를 가져옵니다.</p>
+      <label class="inline"><input type="checkbox" id="sync-full"> 최근 <input type="number" id="sync-days" value="90" min="1" max="365" class="num"> 일 전체 다시 받기</label>
+      <pre id="sync-log" class="log" hidden></pre>
+      <div class="row-end">
+        <button value="cancel" class="ghost">닫기</button>
+        <button id="sync-run" value="default">시작</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 설정 -->
+  <dialog id="settings-dialog">
+    <form method="dialog" class="dialog-body" id="settings-form">
+      <h2>설정</h2>
+      <h3 class="sub">Gate.io API (읽기 전용 키)</h3>
+      <label>API Key <input name="gate_key" autocomplete="off" spellcheck="false"></label>
+      <label>API Secret <input name="gate_secret" type="password" autocomplete="off"></label>
+      <h3 class="sub">Claude API</h3>
+      <label>API Key <input name="anthropic_key" type="password" autocomplete="off" placeholder="sk-ant-..."></label>
+      <p class="muted small">비워 둔 칸은 바뀌지 않습니다. 키는 이 서버의 .env 파일에만 저장됩니다.</p>
+      <div class="row-end"><button id="settings-save" value="default">키 저장</button></div>
+
+      <h3 class="sub" id="pw-title">로그인 비밀번호 변경</h3>
+      <label id="pw-current-wrap">현재 비밀번호 <input name="pw_current" type="password" autocomplete="current-password"></label>
+      <label>새 비밀번호 (8자 이상) <input name="pw_new" type="password" autocomplete="new-password"></label>
+      <div class="row-end"><button id="pw-save" class="ghost" value="default">비밀번호 변경</button></div>
+
+      <h3 class="sub">화면</h3>
+      <label class="inline"><input type="checkbox" id="opt-red-up"> 상승 빨강 / 하락 파랑 (국내 주식 앱 방식)</label>
+
+      <div class="row-end" style="margin-top:16px">
+        <button id="btn-logout" class="ghost" type="button" hidden>로그아웃</button>
+        <button value="cancel" class="ghost">닫기</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 리뷰 비용 -->
+  <dialog id="usage-dialog">
+    <form method="dialog" class="dialog-body">
+      <h2>이번 달 Claude 리뷰 비용</h2>
+      <div id="usage-body"></div>
+      <label class="inline" style="margin-top:14px">월 예산 <input type="number" id="usage-budget" min="1" step="1" class="num"> 달러</label>
+      <p class="muted small">토큰 사용량으로 계산한 추정치입니다. 정확한 청구 금액은 Claude Console의 사용량(Usage) 화면에서 확인하세요.
+        Console에서 월 지출 한도를 걸어두면 예상 밖의 과금을 막을 수 있습니다.</p>
+      <div class="row-end">
+        <button value="cancel" class="ghost">닫기</button>
+        <button id="usage-save" value="default">저장</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" hidden></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

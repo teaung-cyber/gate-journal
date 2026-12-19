@@ -1,0 +1,8 @@
+[Unit]
+Description=Update HTTPS hostname for the trading journal
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/gate-journal/deploy/update-domain.sh

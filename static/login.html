@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#171a21">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="매매일지">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/static/icon-180.png">
+  <title>로그인 · 선물 매매일지</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <style>
+    .login { max-width: 360px; margin: 18vh auto 0; padding: 24px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+    .login img { width: 56px; height: 56px; border-radius: 14px; display: block; margin-bottom: 14px; }
+    .login h1 { text-align: left; margin-bottom: 18px; }
+    .login button { width: 100%; padding: 11px; margin-top: 4px; }
+    .err { color: var(--down); min-height: 20px; font-size: 13px; margin: 6px 0; }
+  </style>
+</head>
+<body>
+  <form class="login" id="f">
+    <img src="/static/icon-192.png" alt="">
+    <h1>선물 매매일지</h1>
+    <label>비밀번호 <input type="password" id="pw" autocomplete="current-password" autofocus required></label>
+    <div class="err" id="err" role="alert"></div>
+    <button type="submit">로그인</button>
+  </form>
+  <script>
+    document.getElementById('f').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = document.getElementById('err');
+      err.textContent = '';
+      const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: document.getElementById('pw').value }) });
+      if (r.ok) location.href = '/';
+      else err.textContent = (await r.json().catch(() => ({}))).detail || '로그인 실패';
+    });
+  </script>
+</body>
+</html>
