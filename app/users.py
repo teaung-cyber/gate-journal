@@ -48,3 +48,37 @@ def describe(conn, uid: str) -> dict:
 
 def rules_key(conn, name: str) -> str:
     return "rules" if name == owner_name(conn) else f"rules:{name}"
+
+
+def auto_assign(conn) -> dict:
+    """새 포지션 자동 분류 규칙: {"default": "형" 또는 "", "by_symbol": {"NVDA": "동생", ...}}"""
+    return db.get_setting(conn, "auto_assign", {"default": "", "by_symbol": {}})
+
+
+def guess_trader(conn, contract: str, rule: dict | None = None) -> str:
+    rule = rule or auto_assign(conn)
+    sym = contract.split("_")[0].upper()
+    t = rule.get("by_symbol", {}).get(sym) or rule.get("default") or ""
+    return t if t in names(conn) else ""
+
+
+def apply_auto_assign(conn, only_ids: list[str] | None = None) -> int:
+    """매매자가 비어 있는 포지션에 규칙 적용. 이미 고른 것은 건드리지 않음."""
+    rule = auto_assign(conn)
+    rows = conn.execute(
+        """SELECT id, contract FROM positions p WHERE COALESCE(
+             (SELECT trader FROM journals j WHERE j.position_id=p.id), '') = ''"""
+    ).fetchall()
+    n = 0
+    for r in rows:
+        if only_ids is not None and r["id"] not in only_ids:
+            continue
+        t = guess_trader(conn, r["contract"], rule)
+        if t:
+            conn.execute(
+                """INSERT INTO journals(position_id, trader, updated_at) VALUES (?,?,strftime('%s','now'))
+                   ON CONFLICT(position_id) DO UPDATE SET trader=excluded.trader""",
+                (r["id"], t),
+            )
+            n += 1
+    return n

@@ -574,6 +574,36 @@ def reset_member_password(request: Request, name: str, password: str = Body(...,
     return {"ok": True}
 
 
+@app.get("/api/auto-assign")
+def get_auto_assign(request: Request):
+    with db.session() as conn:
+        return users.auto_assign(conn)
+
+
+@app.put("/api/auto-assign")
+def put_auto_assign(request: Request, default: str = Body(""), by_symbol: dict = Body({})):
+    require_owner(request)
+    with db.session() as conn:
+        valid = users.names(conn)
+        if default and default not in valid:
+            raise HTTPException(400, "모르는 매매자입니다")
+        clean = {}
+        for sym, who in by_symbol.items():
+            sym = str(sym).strip().upper().replace("_USDT", "")
+            if sym and who in valid:
+                clean[sym] = who
+        db.set_setting(conn, "auto_assign", {"default": default, "by_symbol": clean})
+    return {"ok": True}
+
+
+@app.post("/api/auto-assign/apply")
+def run_auto_assign(request: Request):
+    """매매자가 비어 있는 기존 포지션에 지금 규칙을 적용."""
+    require_owner(request)
+    with db.session() as conn:
+        return {"assigned": users.apply_auto_assign(conn)}
+
+
 @app.put("/api/owner-name")
 def rename_owner(request: Request, name: str = Body(..., embed=True)):
     require_owner(request)
@@ -583,6 +613,10 @@ def rename_owner(request: Request, name: str = Body(..., embed=True)):
             raise HTTPException(400, "이미 있는 이름입니다")
         db.set_setting(conn, "owner_name", name)
         conn.execute("UPDATE journals SET trader=? WHERE trader=?", (name, old))
+        rule = users.auto_assign(conn)
+        rule["default"] = name if rule.get("default") == old else rule.get("default", "")
+        rule["by_symbol"] = {k: (name if v == old else v) for k, v in rule.get("by_symbol", {}).items()}
+        db.set_setting(conn, "auto_assign", rule)
     return {"ok": True}
 
 

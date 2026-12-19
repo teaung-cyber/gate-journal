@@ -241,3 +241,7 @@ body.member .owner-only { display: none !important; }
 .inline-form label { flex: 1; min-width: 120px; margin: 0; }
 .legend .avg-key { color: var(--avg); font-weight: 600; }
 :root { --avg: #f5c542; }
+.quick-who { grid-column: 1 / -1; display: flex; gap: 6px; align-items: center; margin-top: 4px; }
+.quick-who .chip { font-size: 12px; padding: 3px 12px; border-radius: 999px; border: 1px solid var(--accent); color: var(--accent); }
+.quick-who .chip:active { background: var(--accent); color: #fff; }
+#auto-assign-box select { width: 100%; font: inherit; color: var(--text); background: var(--bg, #0f1115); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-top: 4px; }

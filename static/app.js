@@ -213,8 +213,21 @@ async function loadDay(day) {
       <div class="pnl ${cls(p.pnl)}">${signed(p.pnl)} <span class="small">USDT</span></div>
       <div class="meta">${hm(p.open_time)} → ${hm(p.close_time)} · ${duration(p.close_time - p.open_time)} · ${price(p.entry_price)} → ${price(p.exit_price)}</div>
       <div class="badges"><span class="${cls(p.move_pct)}">${pct(p.move_pct)}</span>
-        <span class="badge ${p.has_journal ? 'on' : ''}">일지</span><span class="badge ${p.has_review ? 'on' : ''}">리뷰</span></div>`;
-    b.addEventListener('click', () => (location.hash = `#/${day}/${encodeURIComponent(p.id)}`));
+        <span class="badge ${p.has_journal ? 'on' : ''}">일지</span><span class="badge ${p.has_review ? 'on' : ''}">리뷰</span></div>
+      ${multi() && !p.trader ? `<div class="quick-who"><span class="muted small">누가?</span>${state.status.traders.map((n) => `<span role="button" tabindex="0" class="chip" data-n="${esc(n)}">${esc(n)}</span>`).join('')}</div>` : ''}`;
+    b.addEventListener('click', async (e) => {
+      const chip = e.target.closest('.chip');
+      if (chip) {  // 목록에서 바로 매매자 지정
+        e.stopPropagation();
+        try {
+          await api(`/api/position/${encodeURIComponent(p.id)}/trader`, { method: 'PUT', body: { trader: chip.dataset.n } });
+          toast(`${p.symbol} ${sideKo(p.side)} → ${chip.dataset.n}`);
+          await loadDay(day);
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+      location.hash = `#/${day}/${encodeURIComponent(p.id)}`;
+    });
     panel.appendChild(b);
   }
 }
@@ -298,8 +311,12 @@ function renderReviews() {
 function setTrader(name) {
   state.trader = name;
   const box = $('#trader-pick');
-  box.hidden = !multi();
-  if (!multi()) return;
+  box.hidden = !multi() && !state.status.me.owner;
+  if (!multi()) {
+    $('#trader-buttons').innerHTML = '';
+    $('#trader-hint').textContent = '설정 → 같이 쓰는 사람에서 동생 계정을 추가하면 여기서 형/동생을 고를 수 있어요.';
+    return;
+  }
   $('#trader-buttons').innerHTML = state.status.traders.map((n) =>
     `<button type="button" data-n="${esc(n)}" class="${n === name ? 'active' : ''}">${esc(n)}</button>`).join('');
   $('#trader-hint').textContent = name ? '' : `안 고르면 저장할 때 '${state.status.me.name}'(으)로 기록돼요`;
@@ -580,6 +597,7 @@ $('#btn-settings').addEventListener('click', async () => {
     for (const k of ['gate_key', 'gate_secret', 'anthropic_key']) { f[k].value = ''; f[k].placeholder = s[k] || '미설정'; }
     f.owner_name.value = s.me.name;
     renderMembers(s.members || []);
+    renderAutoAssign(await api('/api/auto-assign'));
   }
   f.pw_current.value = ''; f.pw_new.value = '';
   $('#pw-current-wrap').hidden = !s.auth;
@@ -617,6 +635,34 @@ $('#btn-diag').addEventListener('click', async (e) => {
   } catch (err) { toast(err.message, true); }
   btn.disabled = false; btn.textContent = '연결 진단';
 });
+function renderAutoAssign(rule) {
+  const names = state.status.traders;
+  const box = $('#auto-assign-box');
+  if (names.length < 2) { box.innerHTML = '<p class="muted small">같이 쓰는 사람을 먼저 추가하세요.</p>'; return; }
+  const bySym = rule.by_symbol || {};
+  box.innerHTML = names.map((n) => {
+    const syms = Object.keys(bySym).filter((k) => bySym[k] === n).join(', ');
+    return `<label>${esc(n)}이(가) 거래하는 종목 <input data-who="${esc(n)}" class="auto-syms" value="${esc(syms)}" placeholder="예: TSLA, NVDA"></label>`;
+  }).join('') + `<label>그 밖의 종목 기본값 <select id="auto-default"><option value="">미지정 (직접 고르기)</option>${names.map((n) => `<option ${rule.default === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>`;
+}
+async function saveAutoAssign() {
+  const by_symbol = {};
+  for (const inp of document.querySelectorAll('.auto-syms'))
+    for (const sym of inp.value.split(/[,\s]+/).filter(Boolean)) by_symbol[sym.toUpperCase()] = inp.dataset.who;
+  await api('/api/auto-assign', { method: 'PUT', body: { default: $('#auto-default').value, by_symbol } });
+}
+$('#auto-save').addEventListener('click', async () => {
+  try { await saveAutoAssign(); toast('자동 분류 규칙을 저장했어요'); } catch (err) { toast(err.message, true); }
+});
+$('#auto-apply').addEventListener('click', async () => {
+  try {
+    await saveAutoAssign();
+    const r = await api('/api/auto-assign/apply', { method: 'POST' });
+    toast(`미지정 포지션 ${r.assigned}건에 적용했어요`);
+    state.month = null; await route();
+  } catch (err) { toast(err.message, true); }
+});
+
 function renderMembers(list) {
   $('#members-list').innerHTML = list.length
     ? list.map((n) => `<li><b>${esc(n)}</b><button type="button" class="ghost" data-act="pw" data-n="${esc(n)}">비밀번호 재설정</button><button type="button" class="ghost" data-act="del" data-n="${esc(n)}">삭제</button></li>`).join('')
@@ -626,6 +672,7 @@ async function refreshPeople() {
   const s = await api('/api/settings');
   renderMembers(s.members || []);
   await loadStatus();
+  renderAutoAssign(await api('/api/auto-assign'));
   state.month = null;
   await route();
 }

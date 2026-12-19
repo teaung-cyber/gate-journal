@@ -168,6 +168,14 @@
         <label>비밀번호 (8자 이상) <input name="member_pw" type="password" autocomplete="new-password"></label>
         <button id="member-add" type="button">추가</button>
       </div>
+
+      <h3 class="sub">새 포지션 자동 분류</h3>
+      <p class="muted small">동기화로 들어온 새 포지션의 매매자를 정해 둔 규칙대로 붙입니다. 종목 규칙이 먼저고, 안 맞으면 기본값을 씁니다. 틀리면 포지션에서 버튼으로 바꾸면 돼요.</p>
+      <div id="auto-assign-box"></div>
+      <div class="row-end">
+        <button id="auto-apply" class="ghost" type="button">미지정 포지션에도 지금 적용</button>
+        <button id="auto-save" type="button">규칙 저장</button>
+      </div>
       </div>
 
       <h3 class="sub" id="pw-title">로그인 비밀번호 변경</h3>

@@ -99,6 +99,7 @@ def sync(days: int | None = None, log=print) -> dict:
         log(f"청산 포지션 {len(closed)}건 조회")
 
         new_count = 0
+        new_ids: list[str] = []
         for p in closed:
             pid = position_id(p)
             exists = conn.execute("SELECT 1 FROM positions WHERE id=?", (pid,)).fetchone()
@@ -120,6 +121,7 @@ def sync(days: int | None = None, log=print) -> dict:
             if exists:
                 continue
             new_count += 1
+            new_ids.append(pid)
             open_t, close_t = int(p["first_open_time"]), int(p["time"])
             log(f"  + {p['contract']} {side} {local_day(open_t)}")
 
@@ -136,6 +138,14 @@ def sync(days: int | None = None, log=print) -> dict:
             # 3) 차트 스냅샷 (주봉/일봉/15분/5분/1분봉)
             store_candles(conn, gate, pid, p["contract"], open_t, close_t, now, log=log)
             conn.commit()
+
+        # 3-0) 새 포지션 매매자 자동 분류 (설정의 규칙대로)
+        from . import users
+
+        if new_ids:
+            n = users.apply_auto_assign(conn, new_ids)
+            if n:
+                log(f"매매자 자동 분류: {n}건")
 
         # 3-1) 예전에 받은 포지션에 1분·5분봉 채우기
         backfill_short_intervals(conn, gate, now, log=log)
