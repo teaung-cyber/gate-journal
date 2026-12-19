@@ -672,7 +672,8 @@ $('#settings-save').addEventListener('click', async (e) => {
     const s = await api('/api/settings', { method: 'PUT', body: { gate_key: f.gate_key.value, gate_secret: f.gate_secret.value, anthropic_key: f.anthropic_key.value } });
     for (const k of ['gate_key', 'gate_secret', 'anthropic_key']) { f[k].value = ''; f[k].placeholder = s[k] || '미설정'; }
     await loadStatus();
-    toast('키를 저장했습니다');
+    if (s.claude_check) toast(s.claude_check.ok ? 'Claude 키 확인 완료 ✅' : 'Claude 키 저장됨, 하지만 ' + s.claude_check.detail, !s.claude_check.ok);
+    else toast('키를 저장했습니다');
   } catch (err) { toast(err.message, true); }
 });
 $('#pw-save').addEventListener('click', async (e) => {

@@ -496,6 +496,8 @@ def diagnostics(request: Request):
     check("잔고 내역 (최근 30일)", book(30))
     check("청산 포지션 (최근 30일)", lambda: f"{len(g.position_close(now - 30 * 86400, now))}건")
     check("통합 계정 모드", lambda: g.unified_mode())
+    c = review.check_key()
+    out.append({"name": "Claude API 키", "ok": c["ok"], "detail": f"{c['shape']}\n   {c['detail']}"})
     with db.session() as conn:
         out.append({"name": "마지막 동기화 기록", "ok": True, "detail": db.get_setting(conn, "balance_diag")})
     return {"checks": out}
@@ -528,10 +530,15 @@ def put_settings(request: Request, data: dict = Body(...)):
     """비워 둔 칸은 바꾸지 않습니다."""
     require_owner(request)
     mapping = {"gate_key": "GATE_API_KEY", "gate_secret": "GATE_API_SECRET", "anthropic_key": "ANTHROPIC_API_KEY"}
-    values = {env: str(data[k]).strip() for k, env in mapping.items() if str(data.get(k) or "").strip()}
+    # 복사할 때 딸려 오는 공백·따옴표·줄바꿈 제거
+    clean = lambda v: "".join(str(v).split()).strip("'\"")
+    values = {env: clean(data[k]) for k, env in mapping.items() if clean(data.get(k) or "")}
     if values:
         envfile.update(values)
-    return get_settings(request)
+    res = get_settings(request)
+    if "ANTHROPIC_API_KEY" in values:
+        res["claude_check"] = review.check_key()
+    return res
 
 
 @app.put("/api/settings/password")

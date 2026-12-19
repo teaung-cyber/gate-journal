@@ -203,6 +203,44 @@ def estimate_cost(model: str, usage) -> tuple[int, int, float]:
     return inp, out, inp / 1e6 * pin + out / 1e6 * pout
 
 
+def key_shape(key: str) -> str:
+    """키 값은 숨기고 모양만: 앞부분 종류, 길이, 공백·따옴표 섞임."""
+    if not key:
+        return "키 없음"
+    kind = "API 키(sk-ant-api…)" if key.startswith("sk-ant-api") else (
+        "관리자 키(sk-ant-admin…) — 리뷰에는 못 씀" if key.startswith("sk-ant-admin") else
+        f"형식이 이상함 (앞부분 '{key[:6]}…', 보통 sk-ant-api 로 시작)")
+    warn = []
+    if key != key.strip():
+        warn.append("앞뒤 공백 있음")
+    if any(c in key for c in "\"' "):
+        warn.append("따옴표/공백 섞임")
+    return f"{kind} · 길이 {len(key)}자 · 끝 4자리 {key[-4:]}" + (f" · ⚠ {', '.join(warn)}" if warn else "")
+
+
+def check_key() -> dict:
+    """비용 없는 요청(모델 목록)으로 키가 실제로 되는지 확인."""
+    import anthropic
+
+    key = os.getenv("ANTHROPIC_API_KEY", "")
+    out = {"shape": key_shape(key)}
+    if not key:
+        out.update(ok=False, detail="키가 저장돼 있지 않아요")
+        return out
+    try:
+        anthropic.Anthropic(max_retries=0, timeout=20).models.list(limit=1)
+        out.update(ok=True, detail="인증 성공")
+    except anthropic.AuthenticationError as e:
+        out.update(ok=False, detail=f"인증 실패(401): 틀린 키이거나 Console에서 지워진/만료된 키예요 — {e.message}")
+    except anthropic.PermissionDeniedError as e:
+        out.update(ok=False, detail=f"권한 없음(403): {e.message}")
+    except anthropic.APIStatusError as e:
+        out.update(ok=False, detail=f"오류 {e.status_code}: {e.message}")
+    except anthropic.APIConnectionError:
+        out.update(ok=False, detail="Anthropic 서버에 연결 못 함 (서버 인터넷 확인)")
+    return out
+
+
 def api_available() -> bool:
     if os.getenv("ANTHROPIC_API_KEY") or os.getenv("ANTHROPIC_AUTH_TOKEN"):
         return True
@@ -229,7 +267,8 @@ def generate(pid: str) -> dict:
             messages=[{"role": "user", "content": prompt}],
         )
     except anthropic.AuthenticationError:
-        raise RuntimeError("Claude API 인증 실패: ANTHROPIC_API_KEY 를 확인하세요.")
+        raise RuntimeError("Claude API 인증 실패: 키가 틀렸거나 지워진 키예요. 설정 → 연결 진단에서 키 상태를 확인하고, "
+                           "Claude Console에서 새 키를 만들어 다시 넣어 보세요.")
     except anthropic.RateLimitError:
         raise RuntimeError("Claude API 사용량 한도에 걸렸습니다. 잠시 후 다시 시도하세요.")
     except anthropic.APIStatusError as e:
