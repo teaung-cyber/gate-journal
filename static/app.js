@@ -572,7 +572,12 @@ async function loadStats() {
     `<button type="button" data-v="${esc(v)}" class="${v === (statsState.trader || '') ? 'active' : ''}">${esc(l)}</button>`).join('');
   const d = await api('/api/stats?' + q);
   const o = d.overall;
-  if (!o.trades) { $('#stats-body').innerHTML = '<p class="muted">이 기간에 청산된 포지션이 없어요.</p>'; return; }
+  if (!o.trades) {
+    $('#stats-body').innerHTML = statsState.trader
+      ? `<p class="muted">이 기간에 '${esc(statsState.trader)}'(으)로 표시된 포지션이 없어요. 포지션의 형/동생 버튼이나 설정의 자동 분류로 매매자를 표시하면 여기 집계돼요. 위에서 '전체'를 누르면 계좌 전체 통계를 볼 수 있어요.</p>`
+      : '<p class="muted">이 기간에 청산된 포지션이 없어요.</p>';
+    return;
+  }
   const k = (label, v, c = '') => `<div><div class="k">${label}</div><div class="v ${c}">${v}</div></div>`;
   const f = (v, dg = 2) => (v == null ? '–' : signed(v, dg));
   $('#stats-body').innerHTML = `<div class="kpis">
