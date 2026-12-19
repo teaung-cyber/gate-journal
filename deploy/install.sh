@@ -3,33 +3,36 @@
 #   JOURNAL_PASSWORD='로그인비밀번호' bash install.sh
 # 다시 실행해도 안전합니다 (업데이트용으로도 사용).
 set -euo pipefail
+# 시작 스크립트(cloud-init)로 실행되면 HOME 이 비어 있음
+export HOME="${HOME:-/root}"
+export LANG=C.UTF-8
 
 REPO="${JOURNAL_REPO:-https://github.com/teaung-cyber/gate-journal.git}"
 BRANCH="${JOURNAL_BRANCH:-main}"
 DIR=/opt/gate-journal
 export DEBIAN_FRONTEND=noninteractive
 
-echo "==> 패키지 설치"
+echo "==> [1/6] Installing packages"
 apt-get update -y
 apt-get install -y python3-venv git curl caddy
 
-echo "==> 코드 받기"
+echo "==> [2/6] Downloading code"
 id journal >/dev/null 2>&1 || useradd --system --home-dir "$DIR" --shell /usr/sbin/nologin journal
-git config --global --add safe.directory "$DIR"
+GIT="git -c safe.directory=$DIR"
 if [ -d "$DIR/.git" ]; then
-  git -C "$DIR" fetch --depth 1 origin "$BRANCH"
-  git -C "$DIR" reset --hard "origin/$BRANCH"
+  $GIT -C "$DIR" fetch --depth 1 origin "$BRANCH"
+  $GIT -C "$DIR" reset --hard "origin/$BRANCH"
 else
   git clone --depth 1 --branch "$BRANCH" "$REPO" "$DIR"
 fi
 
-echo "==> 파이썬 패키지"
+echo "==> [3/6] Installing Python packages"
 python3 -m venv "$DIR/.venv"
 "$DIR/.venv/bin/pip" install -q --upgrade pip
 "$DIR/.venv/bin/pip" install -q -r "$DIR/requirements.txt"
 mkdir -p "$DIR/data"
 
-echo "==> 설정(.env)"
+echo "==> [4/6] Writing settings (.env)"
 cd "$DIR"
 JOURNAL_PASSWORD="${JOURNAL_PASSWORD:-}" "$DIR/.venv/bin/python" - <<'PY'
 import os, secrets
@@ -56,16 +59,16 @@ if not cur.get("APP_PASSWORD_HASH"):
     if not pw:
         pw = secrets.token_urlsafe(12)
         Path("data/initial-password.txt").write_text(pw + "\n")
-        print("!! JOURNAL_PASSWORD 가 없어서 임시 비밀번호를 만들었습니다: data/initial-password.txt")
+        print("!! JOURNAL_PASSWORD missing - temporary password saved to data/initial-password.txt")
     new["APP_PASSWORD_HASH"] = auth.hash_password(pw)
 if new:
     envfile.update(new)
-print("설정 완료:", ", ".join(new) or "변경 없음")
+print("settings:", ", ".join(new) or "unchanged")
 PY
 chown -R journal:journal "$DIR"
 chmod 600 "$DIR/.env"
 
-echo "==> 서비스 등록"
+echo "==> [5/6] Registering services"
 install -m 644 "$DIR/deploy/gate-journal.service" /etc/systemd/system/gate-journal.service
 install -m 644 "$DIR/deploy/gate-journal-domain.service" /etc/systemd/system/gate-journal-domain.service
 install -m 644 "$DIR/deploy/gate-journal-domain.timer" /etc/systemd/system/gate-journal-domain.timer
@@ -77,5 +80,5 @@ systemctl start gate-journal-domain.timer
 "$DIR/deploy/update-domain.sh" || true
 
 echo
-echo "==> 설치 완료"
-echo "접속 주소: $(cat "$DIR/data/public_url" 2>/dev/null || echo '(고정 IP 연결 후 2분 안에 정해집니다)')"
+echo "==> [6/6] DONE - install finished"
+echo "URL: $(cat "$DIR/data/public_url" 2>/dev/null || echo '(set within 2 minutes after a static IP is attached)')"

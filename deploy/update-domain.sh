@@ -16,6 +16,6 @@ NEW="$HOST {
 if [ "$(cat /etc/caddy/Caddyfile 2>/dev/null)" != "$NEW" ]; then
   printf '%s\n' "$NEW" > /etc/caddy/Caddyfile
   systemctl reload caddy 2>/dev/null || systemctl restart caddy
-  echo "HTTPS 주소 설정: https://$HOST"
+  echo "HTTPS host set: https://$HOST"
 fi
 echo "https://$HOST" > /opt/gate-journal/data/public_url
