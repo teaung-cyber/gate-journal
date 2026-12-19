@@ -104,6 +104,21 @@ def make_series(contract: str, now: int, rng: random.Random):
     return {"15m": c15, "1d": daily, "7d": weekly}
 
 
+def refine(rows, step, k, rng):
+    """큰 캔들을 k개의 작은 캔들로 쪼갠 가짜 데이터 (데모용 5분·1분봉)."""
+    out = []
+    for r in rows:
+        prev = r["o"]
+        for i in range(k):
+            c = r["c"] if i == k - 1 else prev + (r["c"] - r["o"]) / k + rng.gauss(0, (r["h"] - r["l"]) / (2 * k))
+            c = min(max(c, r["l"]), r["h"])
+            hi = min(r["h"], max(prev, c) * (1 + abs(rng.gauss(0, 0.0004))))
+            lo = max(r["l"], min(prev, c) * (1 - abs(rng.gauss(0, 0.0004))))
+            out.append({"t": r["t"] + i * step, "o": prev, "h": hi, "l": lo, "c": c, "v": round(r["v"] / k)})
+            prev = c
+    return out
+
+
 def cut(rows, a, b):
     return [r for r in rows if a <= r["t"] <= b]
 
@@ -162,9 +177,18 @@ def main():
                 fills = [(p["open_t"], d * p["size"], p["entry"]), (p["close_t"], -d * p["size"], p["exit"])]
             for f in fills:
                 conn.execute("INSERT OR IGNORE INTO fills VALUES (?,?,?,?)", (pid, *f))
-            for interval, (a, b) in candle_ranges(p["open_t"], p["close_t"], now).items():
-                data = cut(series[p["contract"]][interval], a, b)
+            ranges = candle_ranges(p["open_t"], p["close_t"], now)
+            for interval in ("7d", "1d", "15m"):
+                data = [r for a, b in ranges[interval] for r in cut(series[p["contract"]][interval], a, b)]
                 conn.execute("INSERT INTO candles VALUES (?,?,?)", (pid, interval, json.dumps(data)))
+            # 5분·1분봉은 실제처럼 최근 포지션에만
+            if p["open_t"] > now - 30 * DAY:
+                a, b = ranges["5m"][0]
+                m5 = refine(cut(series[p["contract"]]["15m"], a, b), 300, 3, rng)
+                conn.execute("INSERT INTO candles VALUES (?,?,?)", (pid, "5m", json.dumps(m5)))
+                if p["open_t"] > now - 6 * DAY:
+                    m1 = [r for a, b in ranges["1m"] for r in refine(cut(m5, a, b), 60, 5, rng)]
+                    conn.execute("INSERT INTO candles VALUES (?,?,?)", (pid, "1m", json.dumps(m1)))
             if rng.random() < 0.45:
                 jr = rng.choice([j for j in JOURNALS if j["side"] in (None, p["side"])])
                 conn.execute(

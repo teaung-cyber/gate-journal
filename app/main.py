@@ -11,7 +11,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, config, db, envfile, review
+from . import auth, config, db, envfile, review, users
 from .gate import GateError
 
 STATIC = config.ROOT / "static"
@@ -75,12 +75,31 @@ async def no_stale_cache(request: Request, call_next):
 @app.middleware("http")
 async def require_login(request: Request, call_next):
     path = request.url.path
+    request.state.uid = users.OWNER  # 로그인 없이 쓰는 경우(내 PC)는 주인
     if auth.enabled() and path not in PUBLIC_PATHS and not path.startswith("/static/"):
-        if not auth.check_token(request.cookies.get(auth.COOKIE)):
+        with db.session() as conn:
+            uid = auth.check_token(request.cookies.get(auth.COOKIE), lambda u: users.hash_for(conn, u))
+        if not uid:
             if path.startswith("/api/"):
                 return JSONResponse({"detail": "로그인이 필요합니다"}, status_code=401)
             return RedirectResponse("/login")
+        request.state.uid = uid
     return await call_next(request)
+
+
+def me(request: Request, conn) -> dict:
+    return users.describe(conn, getattr(request.state, "uid", users.OWNER))
+
+
+def require_owner(request: Request) -> None:
+    if getattr(request.state, "uid", users.OWNER) != users.OWNER:
+        raise HTTPException(403, "주인 계정만 바꿀 수 있습니다")
+
+
+def set_session(res, request: Request, uid: str, pw_hash: str):
+    res.set_cookie(auth.COOKIE, auth.make_token(uid, pw_hash), max_age=auth.SESSION_DAYS * 86400, httponly=True,
+                   samesite="lax", secure=request.url.scheme == "https")
+    return res
 
 
 @app.get("/login")
@@ -93,14 +112,13 @@ def login(request: Request, password: str = Body(..., embed=True)):
     ip = request.client.host if request.client else "?"
     if auth.too_many_attempts(ip):
         raise HTTPException(429, "시도가 너무 많습니다. 10분 뒤에 다시 시도하세요.")
-    if not auth.enabled() or not auth.verify_password(password, os.getenv("APP_PASSWORD_HASH", "")):
-        auth.record_failure(ip)
-        time.sleep(1)
-        raise HTTPException(401, "비밀번호가 틀렸습니다")
-    res = JSONResponse({"ok": True})
-    res.set_cookie(auth.COOKIE, auth.make_token(), max_age=auth.SESSION_DAYS * 86400, httponly=True,
-                   samesite="lax", secure=request.url.scheme == "https")
-    return res
+    with db.session() as conn:
+        uid = users.find_by_password(conn, password) if auth.enabled() else None
+        if not uid:
+            auth.record_failure(ip)
+            time.sleep(1)
+            raise HTTPException(401, "비밀번호가 틀렸습니다")
+        return set_session(JSONResponse({"ok": True}), request, uid, users.hash_for(conn, uid))
 
 
 @app.post("/api/logout")
@@ -130,8 +148,9 @@ def summarize(row, conn) -> dict:
     p["notional"] = (p["entry_price"] or 0) * (p["max_size"] or 0) * (p["multiplier"] or 1)
     move = ((p["exit_price"] - p["entry_price"]) / p["entry_price"] * 100) if p["entry_price"] else 0
     p["move_pct"] = -move if p["side"] == "short" else move
-    j = conn.execute("SELECT reason FROM journals WHERE position_id=?", (p["id"],)).fetchone()
+    j = conn.execute("SELECT reason, trader FROM journals WHERE position_id=?", (p["id"],)).fetchone()
     p["has_journal"] = bool(j and (j["reason"] or "").strip())
+    p["trader"] = (j["trader"] if j else "") or ""
     p["has_review"] = bool(conn.execute("SELECT 1 FROM reviews WHERE position_id=?", (p["id"],)).fetchone())
     return p
 
@@ -162,9 +181,11 @@ def manifest():
 
 
 @app.get("/api/status")
-def status():
+def status(request: Request):
     with db.session() as conn:
         return {
+            "me": me(request, conn),
+            "traders": users.names(conn),
             "has_gate_keys": bool(config.GATE_API_KEY and config.GATE_API_SECRET),
             "has_claude": review.api_available(),
             "model": config.CLAUDE_MODEL,
@@ -188,15 +209,27 @@ def run_sync(days: int | None = Body(default=None, embed=True)):
     return {**result, "log": logs}
 
 
+TRADER_NONE = "__none__"  # 매매자 미지정
+
+
+def trader_filter(trader: str) -> tuple[str, tuple]:
+    if not trader:
+        return "", ()
+    if trader == TRADER_NONE:
+        return " AND COALESCE((SELECT trader FROM journals j WHERE j.position_id=positions.id),'')=''", ()
+    return " AND (SELECT trader FROM journals j WHERE j.position_id=positions.id)=?", (trader,)
+
+
 @app.get("/api/calendar")
-def calendar(month: str):
+def calendar(month: str, trader: str = ""):
     """month=YYYY-MM → 날짜별 손익. 청산일 기준으로 묶습니다."""
     first = datetime.strptime(month + "-01", "%Y-%m-%d").replace(tzinfo=config.TZ)
     nxt = (first + timedelta(days=32)).replace(day=1)
     with db.session() as conn:
+        tf, targs = trader_filter(trader)
         rows = conn.execute(
-            "SELECT * FROM positions WHERE close_time >= ? AND close_time < ? ORDER BY close_time",
-            (int(first.timestamp()), int(nxt.timestamp())),
+            "SELECT * FROM positions WHERE close_time >= ? AND close_time < ?" + tf + " ORDER BY close_time",
+            (int(first.timestamp()), int(nxt.timestamp()), *targs),
         ).fetchall()
         balances = {r["day"]: r["start_balance"] for r in conn.execute("SELECT * FROM daily_balance")}
         snap = db.get_setting(conn, "equity_snapshot")
@@ -259,12 +292,13 @@ def calendar(month: str):
 
 
 @app.get("/api/day/{day}")
-def day(day: str):
+def day(day: str, trader: str = ""):
     a, b = day_bounds(day)
     with db.session() as conn:
+        tf, targs = trader_filter(trader)
         rows = conn.execute(
-            "SELECT * FROM positions WHERE close_time >= ? AND close_time < ? ORDER BY open_time",
-            (a, b),
+            "SELECT * FROM positions WHERE close_time >= ? AND close_time < ?" + tf + " ORDER BY open_time",
+            (a, b, *targs),
         ).fetchall()
         return {"day": day, "positions": [summarize(r, conn) for r in rows]}
 
@@ -297,11 +331,17 @@ JOURNAL_FIELDS = ("reason", "setup", "plan", "emotion", "reflection", "tags", "r
 
 
 @app.put("/api/position/{pid}/journal")
-def save_journal(pid: str, data: dict = Body(...)):
+def save_journal(pid: str, request: Request, data: dict = Body(...)):
     vals = {k: data.get(k, "" if k != "rating" else 0) for k in JOURNAL_FIELDS}
     with db.session() as conn:
         if not conn.execute("SELECT 1 FROM positions WHERE id=?", (pid,)).fetchone():
             raise HTTPException(404, "포지션을 찾을 수 없습니다")
+        # 매매자를 안 골랐으면 일지를 쓴 사람으로
+        cur = conn.execute("SELECT trader FROM journals WHERE position_id=?", (pid,)).fetchone()
+        trader = str(data.get("trader") or "").strip() or ((cur["trader"] if cur else "") or me(request, conn)["name"])
+        if trader not in users.names(conn):
+            raise HTTPException(400, "모르는 매매자입니다")
+        set_trader(conn, pid, trader)
         conn.execute(
             f"""INSERT INTO journals(position_id, {', '.join(JOURNAL_FIELDS)}, updated_at)
                 VALUES (?, {', '.join('?' * len(JOURNAL_FIELDS))}, ?)
@@ -309,6 +349,25 @@ def save_journal(pid: str, data: dict = Body(...)):
                 {', '.join(f'{k}=excluded.{k}' for k in JOURNAL_FIELDS)}, updated_at=excluded.updated_at""",
             (pid, *vals.values(), int(time.time())),
         )
+    return {"ok": True, "trader": trader}
+
+
+def set_trader(conn, pid: str, trader: str) -> None:
+    conn.execute(
+        """INSERT INTO journals(position_id, trader, updated_at) VALUES (?,?,?)
+           ON CONFLICT(position_id) DO UPDATE SET trader=excluded.trader""",
+        (pid, trader, int(time.time())),
+    )
+
+
+@app.put("/api/position/{pid}/trader")
+def put_trader(pid: str, trader: str = Body(..., embed=True)):
+    with db.session() as conn:
+        if not conn.execute("SELECT 1 FROM positions WHERE id=?", (pid,)).fetchone():
+            raise HTTPException(404, "포지션을 찾을 수 없습니다")
+        if trader and trader not in users.names(conn):
+            raise HTTPException(400, "모르는 매매자입니다")
+        set_trader(conn, pid, trader)
     return {"ok": True}
 
 
@@ -370,15 +429,17 @@ def usage():
 
 
 @app.put("/api/usage/budget")
-def set_budget(budget: float = Body(..., embed=True)):
+def set_budget(request: Request, budget: float = Body(..., embed=True)):
+    require_owner(request)
     with db.session() as conn:
         db.set_setting(conn, "monthly_budget", budget)
     return {"ok": True}
 
 
 @app.get("/api/diagnostics")
-def diagnostics():
+def diagnostics(request: Request):
     """Gate 연결 상태 점검 (키 값은 보여주지 않음)."""
+    require_owner(request)
     from .gate import GateClient
 
     g = GateClient()
@@ -419,8 +480,15 @@ def _mask(v: str) -> str:
 
 
 @app.get("/api/settings")
-def get_settings():
+def get_settings(request: Request):
+    with db.session() as conn:
+        who = me(request, conn)
+        if not who["owner"]:
+            return {"auth": auth.enabled(), "me": who}
+        mem = [m["name"] for m in users.members(conn)]
     return {
+        "me": who,
+        "members": mem,
         "gate_key": _mask(config.GATE_API_KEY),
         "gate_secret": _mask(config.GATE_API_SECRET),
         "anthropic_key": _mask(os.getenv("ANTHROPIC_API_KEY", "")),
@@ -430,37 +498,111 @@ def get_settings():
 
 
 @app.put("/api/settings")
-def put_settings(data: dict = Body(...)):
+def put_settings(request: Request, data: dict = Body(...)):
     """비워 둔 칸은 바꾸지 않습니다."""
+    require_owner(request)
     mapping = {"gate_key": "GATE_API_KEY", "gate_secret": "GATE_API_SECRET", "anthropic_key": "ANTHROPIC_API_KEY"}
     values = {env: str(data[k]).strip() for k, env in mapping.items() if str(data.get(k) or "").strip()}
     if values:
         envfile.update(values)
-    return get_settings()
+    return get_settings(request)
 
 
 @app.put("/api/settings/password")
-def change_password(current: str = Body(""), new: str = Body(...)):
-    if auth.enabled() and not auth.verify_password(current, os.getenv("APP_PASSWORD_HASH", "")):
-        raise HTTPException(401, "현재 비밀번호가 틀렸습니다")
+def change_password(request: Request, current: str = Body(""), new: str = Body(...)):
+    """내 비밀번호 변경 (형이든 동생이든 자기 것)."""
     if len(new) < 8:
         raise HTTPException(400, "비밀번호는 8자 이상으로 해주세요")
-    envfile.update({"APP_PASSWORD_HASH": auth.hash_password(new)})
-    res = JSONResponse({"ok": True})
-    res.set_cookie(auth.COOKIE, auth.make_token(), max_age=auth.SESSION_DAYS * 86400, httponly=True, samesite="lax")
-    return res
+    with db.session() as conn:
+        uid = request.state.uid
+        old = users.hash_for(conn, uid)
+        if auth.enabled() and not auth.verify_password(current, old or ""):
+            raise HTTPException(401, "현재 비밀번호가 틀렸습니다")
+        if users.find_by_password(conn, new) not in (None, uid):
+            raise HTTPException(400, "다른 사람과 같은 비밀번호는 쓸 수 없습니다")
+        h = auth.hash_password(new)
+        if uid == users.OWNER:
+            envfile.update({"APP_PASSWORD_HASH": h})
+        else:
+            db.set_setting(conn, "members", [
+                {**m, "hash": h} if m["name"] == uid[2:] else m for m in users.members(conn)])
+        return set_session(JSONResponse({"ok": True}), request, uid, h)
+
+
+# ---------- 함께 쓰는 사람 (주인만) ----------
+def _check_name(conn, name: str) -> str:
+    name = name.strip()
+    if not name or len(name) > 12 or any(c in name for c in "./\\:"):
+        raise HTTPException(400, "이름은 1~12자로 해주세요 (. / : 제외)")
+    return name
+
+
+@app.post("/api/members")
+def add_member(request: Request, name: str = Body(...), password: str = Body(...)):
+    require_owner(request)
+    with db.session() as conn:
+        name = _check_name(conn, name)
+        if name in users.names(conn):
+            raise HTTPException(400, "이미 있는 이름입니다")
+        if len(password) < 8:
+            raise HTTPException(400, "비밀번호는 8자 이상으로 해주세요")
+        if users.find_by_password(conn, password):
+            raise HTTPException(400, "다른 사람과 같은 비밀번호는 쓸 수 없습니다")
+        db.set_setting(conn, "members", users.members(conn) + [{"name": name, "hash": auth.hash_password(password)}])
+    return {"ok": True}
+
+
+@app.delete("/api/members/{name}")
+def delete_member(request: Request, name: str):
+    """계정만 지웁니다. 그 사람이 쓴 일지·매매자 표시는 그대로 남습니다."""
+    require_owner(request)
+    with db.session() as conn:
+        db.set_setting(conn, "members", [m for m in users.members(conn) if m["name"] != name])
+    return {"ok": True}
+
+
+@app.put("/api/members/{name}/password")
+def reset_member_password(request: Request, name: str, password: str = Body(..., embed=True)):
+    require_owner(request)
+    if len(password) < 8:
+        raise HTTPException(400, "비밀번호는 8자 이상으로 해주세요")
+    with db.session() as conn:
+        if users.find_by_password(conn, password) not in (None, "m:" + name):
+            raise HTTPException(400, "다른 사람과 같은 비밀번호는 쓸 수 없습니다")
+        db.set_setting(conn, "members", [
+            {**m, "hash": auth.hash_password(password)} if m["name"] == name else m for m in users.members(conn)])
+    return {"ok": True}
+
+
+@app.put("/api/owner-name")
+def rename_owner(request: Request, name: str = Body(..., embed=True)):
+    require_owner(request)
+    with db.session() as conn:
+        name, old = _check_name(conn, name), users.owner_name(conn)
+        if name != old and name in users.names(conn):
+            raise HTTPException(400, "이미 있는 이름입니다")
+        db.set_setting(conn, "owner_name", name)
+        conn.execute("UPDATE journals SET trader=? WHERE trader=?", (name, old))
+    return {"ok": True}
 
 
 @app.get("/api/rules")
-def get_rules():
+def get_rules(request: Request, trader: str = ""):
     with db.session() as conn:
-        return {"rules": db.get_setting(conn, "rules", "")}
+        name = trader or me(request, conn)["name"]
+        return {"trader": name, "rules": db.get_setting(conn, users.rules_key(conn, name), "")}
 
 
 @app.put("/api/rules")
-def put_rules(rules: str = Body(..., embed=True)):
+def put_rules(request: Request, rules: str = Body(...), trader: str = Body("")):
     with db.session() as conn:
-        db.set_setting(conn, "rules", rules)
+        who = me(request, conn)
+        name = trader or who["name"]
+        if name not in users.names(conn):
+            raise HTTPException(400, "모르는 매매자입니다")
+        if name != who["name"] and not who["owner"]:
+            raise HTTPException(403, "자기 원칙만 바꿀 수 있습니다")
+        db.set_setting(conn, users.rules_key(conn, name), rules)
     return {"ok": True}
 
 

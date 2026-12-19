@@ -78,7 +78,12 @@ def build_prompt(conn, pid: str) -> str:
         r["interval"]: json.loads(r["data"])
         for r in conn.execute("SELECT * FROM candles WHERE position_id=?", (pid,))
     }
-    rules = db.get_setting(conn, "rules", "")
+    from . import users
+
+    trader = ((j["trader"] if j else "") or "").strip()
+    owner = users.owner_name(conn)
+    rules = db.get_setting(conn, users.rules_key(conn, trader or owner), "")
+    shared = len(users.names(conn)) > 1
 
     notional = (p["entry_price"] or 0) * (p["max_size"] or 0) * (p["multiplier"] or 1)
     move = ((p["exit_price"] - p["entry_price"]) / p["entry_price"] * 100) if p["entry_price"] else 0
@@ -86,7 +91,16 @@ def build_prompt(conn, pid: str) -> str:
         move = -move
     hold_min = (p["close_time"] - p["open_time"]) / 60
 
-    parts = [
+    parts = []
+    if shared:
+        parts += [
+            "# 매매자",
+            f"- 매매자: {trader} (이 사람이 직접 판단하고 실행한 매매)" if trader else "- 매매자: 미지정",
+            f"- 계좌 하나를 {', '.join(users.names(conn))} 여러 명이 같이 쓰지만 매매는 각자 합니다. "
+            "리뷰는 이 매매자 한 사람에게 하는 말로 쓰고, 아래 원칙도 이 사람의 원칙입니다.",
+            "",
+        ]
+    parts += [
         "# 포지션",
         f"- 종목: {p['contract']} (USDT 무기한, 크로스 마진, 단방향 모드)",
         f"- 방향: {'롱' if p['side'] == 'long' else '숏'}",
@@ -113,7 +127,8 @@ def build_prompt(conn, pid: str) -> str:
         parts.append("(아직 작성하지 않음)")
 
     if rules and rules.strip():
-        parts.append(f"\n# 트레이더의 매매 원칙\n{rules.strip()}")
+        who = f" ({trader})" if shared and trader else ""
+        parts.append(f"\n# 트레이더의 매매 원칙{who}\n{rules.strip()}")
 
     parts.append("\n# 차트 데이터 (시간대: " + str(config.TZ) + ")")
     parts.append("## 주봉\n" + _candle_table(candles.get("7d", []), p["open_time"], p["close_time"], 52, 4, True))

@@ -84,6 +84,9 @@ def _migrate(conn) -> None:
     for col, typ in [("input_tokens", "INTEGER"), ("output_tokens", "INTEGER"), ("cost_usd", "REAL")]:
         if col not in cols:
             conn.execute(f"ALTER TABLE reviews ADD COLUMN {col} {typ}")
+    jcols = {r["name"] for r in conn.execute("PRAGMA table_info(journals)")}
+    if "trader" not in jcols:
+        conn.execute("ALTER TABLE journals ADD COLUMN trader TEXT DEFAULT ''")  # 형 / 동생 ...
 
 
 @contextmanager

@@ -34,6 +34,7 @@
         <button class="ghost icon" id="next-month" aria-label="다음 달">›</button>
         <button class="ghost small" id="this-month">이번 달</button>
       </div>
+      <div class="trader-filter" id="trader-filter" hidden></div>
       <div class="summary" id="month-summary"></div>
       <div class="cal-grid weekdays">
         <div>월</div><div>화</div><div>수</div><div>목</div><div>금</div><div class="sat">토</div><div class="sun">일</div>
@@ -61,10 +62,12 @@
         <div class="tabs" id="chart-tabs">
           <button data-iv="7d">주봉</button>
           <button data-iv="1d">일봉</button>
-          <button data-iv="15m" class="active">15분봉</button>
+          <button data-iv="15m" class="active">15분</button>
+          <button data-iv="5m">5분</button>
+          <button data-iv="1m">1분</button>
         </div>
         <div id="chart"></div>
-        <div class="muted small legend">▲▼ 체결 (같은 캔들은 묶음, ×N = 체결 수) · 실선 평균 진입가 · 점선 평균 청산가</div>
+        <div class="muted small legend">▲▼ 체결 (가까운 체결은 묶음, ×N = 체결 수) · <b class="avg-key">━ 평단가</b> · ┅ 평균 청산가</div>
         <details id="fills" class="fills" hidden>
           <summary class="small" id="fills-summary">체결 내역</summary>
           <table><thead><tr><th>시각</th><th>구분</th><th class="num">수량</th><th class="num">평균가</th><th></th></tr></thead>
@@ -74,6 +77,11 @@
 
       <div class="card">
         <h2>매매일지</h2>
+        <div class="trader-pick" id="trader-pick" hidden>
+          <span class="muted small">누가 매매했나요?</span>
+          <div class="seg" id="trader-buttons"></div>
+          <span class="muted small" id="trader-hint"></span>
+        </div>
         <form id="journal-form">
           <label>진입 근거 <textarea name="reason" rows="4" placeholder="왜 들어갔나요? 어떤 신호를 봤나요?"></textarea></label>
           <div class="row2">
@@ -113,8 +121,9 @@
   <!-- 매매 원칙 -->
   <dialog id="rules-dialog">
     <form method="dialog" class="dialog-body">
-      <h2>내 매매 원칙</h2>
-      <p class="muted small">리뷰할 때 Claude가 이 원칙을 지켰는지 하나씩 확인합니다.</p>
+      <h2>매매 원칙</h2>
+      <div class="seg" id="rules-traders" hidden></div>
+      <p class="muted small">리뷰할 때 Claude가 그 매매를 한 사람의 원칙을 지켰는지 하나씩 확인합니다.</p>
       <textarea id="rules-text" rows="10" placeholder="1. 손절가 없이 진입하지 않는다&#10;2. ..."></textarea>
       <div class="row-end">
         <button value="cancel" class="ghost">닫기</button>
@@ -140,7 +149,8 @@
   <!-- 설정 -->
   <dialog id="settings-dialog">
     <form method="dialog" class="dialog-body" id="settings-form">
-      <h2>설정</h2>
+      <h2>설정 <span class="muted small" id="me-line"></span></h2>
+      <div class="owner-only">
       <h3 class="sub">Gate.io API (읽기 전용 키)</h3>
       <label>API Key <input name="gate_key" autocomplete="off" spellcheck="false"></label>
       <label>API Secret <input name="gate_secret" type="password" autocomplete="off"></label>
@@ -149,15 +159,28 @@
       <p class="muted small">비워 둔 칸은 바뀌지 않습니다. 키는 이 서버의 .env 파일에만 저장됩니다.</p>
       <div class="row-end"><button id="settings-save" value="default">키 저장</button></div>
 
+      <h3 class="sub">같이 쓰는 사람</h3>
+      <p class="muted small">각자 자기 비밀번호로 로그인합니다. 같이 쓰는 사람은 일지 작성·리뷰·동기화를 할 수 있고, 키와 설정은 바꿀 수 없습니다.</p>
+      <div class="inline-form"><label>내 이름 <input name="owner_name" maxlength="12"></label><button id="owner-name-save" class="ghost" type="button">저장</button></div>
+      <ul class="members" id="members-list"></ul>
+      <div class="inline-form">
+        <label>이름 <input name="member_name" maxlength="12" placeholder="동생"></label>
+        <label>비밀번호 (8자 이상) <input name="member_pw" type="password" autocomplete="new-password"></label>
+        <button id="member-add" type="button">추가</button>
+      </div>
+      </div>
+
       <h3 class="sub" id="pw-title">로그인 비밀번호 변경</h3>
       <label id="pw-current-wrap">현재 비밀번호 <input name="pw_current" type="password" autocomplete="current-password"></label>
       <label>새 비밀번호 (8자 이상) <input name="pw_new" type="password" autocomplete="new-password"></label>
       <div class="row-end"><button id="pw-save" class="ghost" value="default">비밀번호 변경</button></div>
 
+      <div class="owner-only">
       <h3 class="sub">문제 확인</h3>
       <p class="muted small">수익률이 안 나오거나 동기화가 이상할 때 눌러서 결과를 캡쳐해 주세요. 키 값은 표시되지 않습니다.</p>
       <div class="row-end" style="justify-content:flex-start"><button id="btn-diag" class="ghost" type="button">연결 진단</button></div>
       <pre id="diag-result" class="log" hidden></pre>
+      </div>
 
       <h3 class="sub">화면</h3>
       <label class="inline"><input type="checkbox" id="opt-red-up"> 상승 빨강 / 하락 파랑 (국내 주식 앱 방식)</label>
@@ -174,12 +197,12 @@
     <form method="dialog" class="dialog-body">
       <h2>이번 달 Claude 리뷰 비용</h2>
       <div id="usage-body"></div>
-      <label class="inline" style="margin-top:14px">월 예산 <input type="number" id="usage-budget" min="1" step="1" class="num"> 달러</label>
+      <label class="inline owner-only" style="margin-top:14px">월 예산 <input type="number" id="usage-budget" min="1" step="1" class="num"> 달러</label>
       <p class="muted small">토큰 사용량으로 계산한 추정치입니다. 정확한 청구 금액은 Claude Console의 사용량(Usage) 화면에서 확인하세요.
         Console에서 월 지출 한도를 걸어두면 예상 밖의 과금을 막을 수 있습니다.</p>
       <div class="row-end">
         <button value="cancel" class="ghost">닫기</button>
-        <button id="usage-save" value="default">저장</button>
+        <button id="usage-save" class="owner-only" value="default">저장</button>
       </div>
     </form>
   </dialog>

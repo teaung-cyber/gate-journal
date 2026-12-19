@@ -110,8 +110,8 @@ class GateClient:
         return self._get(f"/futures/{config.SETTLE}/contracts")
 
     def candles(self, contract: str, interval: str, start: int, end: int) -> list[dict]:
-        """캔들 (interval: 15m, 1d, 7d ...). 2000개 제한이 있어 나눠서 받습니다."""
-        step = {"15m": 900, "1h": 3600, "4h": 14400, "1d": 86400, "7d": 604800}[interval]
+        """캔들 (interval: 1m, 5m, 15m, 1d, 7d ...). 2000개 제한이 있어 나눠서 받습니다."""
+        step = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400, "7d": 604800}[interval]
         # Gate 는 최근 10000개 캔들까지만 준다 (15분봉 ≈ 104일). 그 이전은 잘라서 요청.
         start = max(start, int(time.time()) - 9900 * step)
         if start >= end:

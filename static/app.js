@@ -7,7 +7,12 @@ const state = {
   interval: '15m',
   chart: null,
   rating: 0,
+  trader: '',           // 열린 포지션의 매매자
+  traderFilter: localStorage.getItem('traderFilter') || '',
 };
+const TRADER_NONE = '__none__';
+const multi = () => (state.status?.traders || []).length > 1;
+const tq = () => (state.traderFilter && multi() ? `trader=${encodeURIComponent(state.traderFilter)}` : '');
 
 // ---------- 유틸 ----------
 async function api(path, opts = {}) {
@@ -95,8 +100,29 @@ async function loadStatus() {
     ? `리뷰 생성 시 ${s.model} 를 사용합니다 (1건당 대략 0.05~0.1달러).`
     : 'Claude API 키가 없어서 리뷰 생성 버튼은 꺼져 있습니다. "프롬프트 복사" → claude.ai 대화창에 붙여넣기 → 받은 리뷰를 아래에 붙여넣어 저장하세요.';
   $('#btn-review').disabled = !s.has_claude;
+  document.body.classList.toggle('member', !s.me.owner);
+  if (!multi() || (state.traderFilter && state.traderFilter !== TRADER_NONE && !s.traders.includes(state.traderFilter))) state.traderFilter = '';
+  renderTraderFilter();
   if (s.has_claude) loadUsage();
 }
+
+function renderTraderFilter() {
+  const box = $('#trader-filter');
+  box.hidden = !multi();
+  if (!multi()) return;
+  const opts = [['', '전체'], ...state.status.traders.map((n) => [n, n]), [TRADER_NONE, '미지정']];
+  box.innerHTML = opts.map(([v, label]) => `<button type="button" data-v="${esc(v)}" class="${v === state.traderFilter ? 'active' : ''}">${esc(label)}</button>`).join('');
+}
+$('#trader-filter').addEventListener('click', async (e) => {
+  const v = e.target.closest('button')?.dataset.v;
+  if (v === undefined) return;
+  state.traderFilter = v;
+  localStorage.setItem('traderFilter', v);
+  renderTraderFilter();
+  const day = state.day;
+  await loadMonth(state.month);
+  if (day) await loadDay(day);
+});
 
 const usd = (v) => '$' + (v >= 10 ? (v ?? 0).toFixed(1).replace(/\.0$/, '') : (v ?? 0).toFixed(2));
 async function loadUsage() {
@@ -117,7 +143,7 @@ async function loadMonth(month) {
   state.month = month;
   const [y, m] = month.split('-').map(Number);
   $('#month-title').textContent = `${y}년 ${m}월`;
-  const data = await api(`/api/calendar?month=${month}`);
+  const data = await api(`/api/calendar?month=${month}${tq() ? '&' + tq() : ''}`);
   const s = data.summary;
   $('#month-summary').innerHTML = `
     <div><div class="k">월 손익 (USDT)</div><div class="v ${cls(s.pnl)}">${signed(s.pnl)}</div></div>
@@ -169,7 +195,7 @@ async function loadDay(day) {
   state.day = day;
   document.querySelectorAll('.day.selected').forEach((el) => el.classList.remove('selected'));
   document.querySelector(`.day[data-day="${day}"]`)?.classList.add('selected');
-  const data = await api(`/api/day/${day}`);
+  const data = await api(`/api/day/${day}${tq() ? '?' + tq() : ''}`);
   const panel = $('#day-panel');
   if (window.matchMedia('(max-width: 960px)').matches) requestAnimationFrame(() => panel.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   const total = data.positions.reduce((a, p) => a + p.pnl, 0);
@@ -183,7 +209,7 @@ async function loadDay(day) {
     const b = document.createElement('button');
     b.className = 'trade';
     b.innerHTML = `
-      <div><span class="name">${esc(p.symbol)}</span><span class="side ${p.side}">${sideKo(p.side)}</span></div>
+      <div><span class="name">${esc(p.symbol)}</span><span class="side ${p.side}">${sideKo(p.side)}</span>${multi() && p.trader ? `<span class="who">${esc(p.trader)}</span>` : ''}</div>
       <div class="pnl ${cls(p.pnl)}">${signed(p.pnl)} <span class="small">USDT</span></div>
       <div class="meta">${hm(p.open_time)} → ${hm(p.close_time)} · ${duration(p.close_time - p.open_time)} · ${price(p.entry_price)} → ${price(p.exit_price)}</div>
       <div class="badges"><span class="${cls(p.move_pct)}">${pct(p.move_pct)}</span>
@@ -204,7 +230,7 @@ async function openPosition(pid) {
   $('#pos-stats').innerHTML = [
     stat('실현 손익', `${signed(p.pnl, 4)} USDT`, cls(p.pnl)),
     stat('가격 변동', pct(p.move_pct), cls(p.move_pct)),
-    stat('평균 진입가', price(p.entry_price)),
+    stat('평단가 (평균 진입가)', price(p.entry_price)),
     stat('평균 청산가', price(p.exit_price)),
     stat('최대 규모', `${p.max_size.toLocaleString()}계약 · ${p.notional.toLocaleString('ko-KR', { maximumFractionDigits: 0 })} USDT`),
     stat('보유 시간', duration(p.close_time - p.open_time)),
@@ -216,6 +242,7 @@ async function openPosition(pid) {
   const form = $('#journal-form');
   for (const k of ['reason', 'setup', 'plan', 'emotion', 'reflection', 'tags']) form.elements[k].value = j[k] || '';
   setRating(j.rating || 0);
+  setTrader(j.trader || '');
   $('#save-state').textContent = j.updated_at ? `저장됨 ${mdhm(j.updated_at)}` : '';
   renderFills();
   renderReviews();
@@ -268,6 +295,26 @@ function renderReviews() {
   }
 }
 
+function setTrader(name) {
+  state.trader = name;
+  const box = $('#trader-pick');
+  box.hidden = !multi();
+  if (!multi()) return;
+  $('#trader-buttons').innerHTML = state.status.traders.map((n) =>
+    `<button type="button" data-n="${esc(n)}" class="${n === name ? 'active' : ''}">${esc(n)}</button>`).join('');
+  $('#trader-hint').textContent = name ? '' : `안 고르면 저장할 때 '${state.status.me.name}'(으)로 기록돼요`;
+}
+$('#trader-buttons').addEventListener('click', async (e) => {
+  const n = e.target.closest('button')?.dataset.n;
+  if (!n || !state.pos) return;
+  try {
+    await api(`/api/position/${encodeURIComponent(state.pos.position.id)}/trader`, { method: 'PUT', body: { trader: n } });
+    setTrader(n);
+    toast(`${n}의 매매로 표시했어요`);
+    if (state.day) loadDay(state.day);
+  } catch (err) { toast(err.message, true); }
+});
+
 function setRating(n) {
   state.rating = n;
   const box = $('#rating');
@@ -293,7 +340,13 @@ function drawChart(iv) {
   const el = $('#chart');
   if (state.chart) { state.chart.remove(); state.chart = null; }
   const rows = state.pos.candles[iv] || [];
-  if (!rows.length) { el.innerHTML = '<div class="empty muted" style="padding:60px;text-align:center">이 구간의 캔들 데이터가 없습니다.</div>'; return; }
+  if (!rows.length) {
+    const why = { '1m': '게이트는 1분봉을 최근 약 7일까지만 줘서, 그보다 오래된 포지션은 1분봉이 없어요.',
+      '5m': '게이트는 5분봉을 최근 약 34일까지만 줘서, 그보다 오래된 포지션은 5분봉이 없어요.' }[iv]
+      || '이 구간의 캔들 데이터가 없습니다.';
+    el.innerHTML = `<div class="empty muted" style="padding:60px 20px;text-align:center">${why}</div>`;
+    return;
+  }
   el.innerHTML = '';
 
   const up = cssVar('--up'), down = cssVar('--down');
@@ -302,7 +355,7 @@ function drawChart(iv) {
     layout: { background: { color: cssVar('--panel') }, textColor: '#9aa3b2', fontSize: 11 },
     grid: { vertLines: { color: '#222733' }, horzLines: { color: '#222733' } },
     rightPriceScale: { borderColor: '#2a2f3a' },
-    timeScale: { borderColor: '#2a2f3a', timeVisible: iv === '15m', secondsVisible: false, rightOffset: 6 },
+    timeScale: { borderColor: '#2a2f3a', timeVisible: !['1d', '7d'].includes(iv), secondsVisible: false, rightOffset: 6 },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
     localization: { locale: 'ko-KR' },
   });
@@ -355,11 +408,11 @@ function drawChart(iv) {
     };
   });
   series.setMarkers(markers);
-  series.createPriceLine({ price: p.entry_price, color: '#c9d1e0', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Solid });
+  series.createPriceLine({ price: p.entry_price, color: cssVar('--avg'), lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid, title: '평단' });
   series.createPriceLine({ price: p.exit_price, color: p.pnl >= 0 ? up : down, lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed });
 
   // 처음 보이는 구간: 진입 전후
-  const span = { '15m': [6 * 3600, 3 * 3600], '1d': [90 * 86400, 12 * 86400], '7d': [80 * 7 * 86400, 6 * 7 * 86400] }[iv];
+  const span = { '1m': [60 * 60, 30 * 60], '5m': [3 * 3600, 90 * 60], '15m': [6 * 3600, 3 * 3600], '1d': [90 * 86400, 12 * 86400], '7d': [80 * 7 * 86400, 6 * 7 * 86400] }[iv];
   const from = Math.max(rows[0].t, p.open_time - span[0]);
   const to = Math.min(rows[rows.length - 1].t, p.close_time + span[1]);
   const idx = (ts) => { let i = 0; while (i < rows.length - 1 && rows[i + 1].t <= ts) i++; return i; };
@@ -397,9 +450,10 @@ $('#chart-tabs').addEventListener('click', (e) => { const iv = e.target.dataset?
 
 async function saveJournal() {
   const f = $('#journal-form').elements;
-  const body = { rating: state.rating };
+  const body = { rating: state.rating, trader: state.trader };
   for (const k of ['reason', 'setup', 'plan', 'emotion', 'reflection', 'tags']) body[k] = f[k].value;
-  await api(`/api/position/${encodeURIComponent(state.pos.position.id)}/journal`, { method: 'PUT', body });
+  const r = await api(`/api/position/${encodeURIComponent(state.pos.position.id)}/journal`, { method: 'PUT', body });
+  if (r.trader && r.trader !== state.trader) setTrader(r.trader);
   $('#save-state').textContent = '저장됨 방금';
   if (state.day) loadDay(state.day);
 }
@@ -461,13 +515,26 @@ $('#usage-save').addEventListener('click', async () => {
   loadUsage();
 });
 
+async function loadRules(name) {
+  const r = await api('/api/rules' + (name ? `?trader=${encodeURIComponent(name)}` : ''));
+  state.rulesFor = r.trader;
+  $('#rules-text').value = r.rules || '';
+  const me = state.status.me;
+  const box = $('#rules-traders');
+  box.hidden = !multi();
+  box.innerHTML = multi() ? state.status.traders.map((n) => `<button type="button" data-n="${esc(n)}" class="${n === r.trader ? 'active' : ''}">${esc(n)}</button>`).join('') : '';
+  const canEdit = me.owner || r.trader === me.name;
+  $('#rules-text').readOnly = !canEdit;
+  $('#rules-save').hidden = !canEdit;
+}
+$('#rules-traders').addEventListener('click', (e) => { const n = e.target.closest('button')?.dataset.n; if (n) loadRules(n); });
 $('#btn-rules').addEventListener('click', async () => {
-  $('#rules-text').value = (await api('/api/rules')).rules || '';
+  await loadRules('');
   $('#rules-dialog').showModal();
 });
 $('#rules-save').addEventListener('click', async () => {
-  await api('/api/rules', { method: 'PUT', body: { rules: $('#rules-text').value } });
-  toast('매매 원칙을 저장했습니다');
+  await api('/api/rules', { method: 'PUT', body: { rules: $('#rules-text').value, trader: state.rulesFor } });
+  toast(multi() ? `${state.rulesFor}의 매매 원칙을 저장했습니다` : '매매 원칙을 저장했습니다');
 });
 
 $('#btn-sync').addEventListener('click', () => {
@@ -508,7 +575,12 @@ $('#opt-red-up').addEventListener('change', (e) => {
 $('#btn-settings').addEventListener('click', async () => {
   const s = await api('/api/settings');
   const f = $('#settings-form').elements;
-  for (const k of ['gate_key', 'gate_secret', 'anthropic_key']) { f[k].value = ''; f[k].placeholder = s[k] || '미설정'; }
+  $('#me-line').textContent = s.auth && s.me ? `· ${s.me.name}(으)로 로그인` : '';
+  if (s.me?.owner) {
+    for (const k of ['gate_key', 'gate_secret', 'anthropic_key']) { f[k].value = ''; f[k].placeholder = s[k] || '미설정'; }
+    f.owner_name.value = s.me.name;
+    renderMembers(s.members || []);
+  }
   f.pw_current.value = ''; f.pw_new.value = '';
   $('#pw-current-wrap').hidden = !s.auth;
   $('#pw-title').textContent = s.auth ? '로그인 비밀번호 변경' : '로그인 비밀번호 설정 (서버에 올릴 때 필요)';
@@ -544,6 +616,51 @@ $('#btn-diag').addEventListener('click', async (e) => {
     box.textContent = r.checks.map((c) => `${c.ok ? '✅' : '❌'} ${c.name}\n   ${typeof c.detail === 'string' ? c.detail : JSON.stringify(c.detail)}`).join('\n');
   } catch (err) { toast(err.message, true); }
   btn.disabled = false; btn.textContent = '연결 진단';
+});
+function renderMembers(list) {
+  $('#members-list').innerHTML = list.length
+    ? list.map((n) => `<li><b>${esc(n)}</b><button type="button" class="ghost" data-act="pw" data-n="${esc(n)}">비밀번호 재설정</button><button type="button" class="ghost" data-act="del" data-n="${esc(n)}">삭제</button></li>`).join('')
+    : '<li class="muted small">아직 없음</li>';
+}
+async function refreshPeople() {
+  const s = await api('/api/settings');
+  renderMembers(s.members || []);
+  await loadStatus();
+  state.month = null;
+  await route();
+}
+$('#members-list').addEventListener('click', async (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  const n = b.dataset.n;
+  try {
+    if (b.dataset.act === 'del') {
+      if (!confirm(`${n} 계정을 지울까요? (${n}이 쓴 일지와 매매자 표시는 남아요)`)) return;
+      await api(`/api/members/${encodeURIComponent(n)}`, { method: 'DELETE' });
+      toast(`${n} 계정을 지웠어요`);
+    } else {
+      const pw = prompt(`${n}의 새 비밀번호 (8자 이상)`);
+      if (!pw) return;
+      await api(`/api/members/${encodeURIComponent(n)}/password`, { method: 'PUT', body: { password: pw } });
+      toast(`${n}의 비밀번호를 바꿨어요`);
+    }
+    await refreshPeople();
+  } catch (err) { toast(err.message, true); }
+});
+$('#member-add').addEventListener('click', async () => {
+  const f = $('#settings-form').elements;
+  try {
+    await api('/api/members', { method: 'POST', body: { name: f.member_name.value, password: f.member_pw.value } });
+    toast(`${f.member_name.value.trim()} 계정을 만들었어요`);
+    f.member_name.value = ''; f.member_pw.value = '';
+    await refreshPeople();
+  } catch (err) { toast(err.message, true); }
+});
+$('#owner-name-save').addEventListener('click', async () => {
+  try {
+    await api('/api/owner-name', { method: 'PUT', body: { name: $('#settings-form').elements.owner_name.value } });
+    toast('이름을 바꿨어요');
+    await refreshPeople();
+  } catch (err) { toast(err.message, true); }
 });
 $('#btn-logout').addEventListener('click', async () => { await api('/api/logout', { method: 'POST' }); location.href = '/login'; });
 if (localStorage.getItem('redUp')) document.body.classList.add('red-up');

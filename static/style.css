@@ -221,3 +221,23 @@ h3.sub:first-of-type { margin-top: 4px; }
 .fills th { color: var(--muted); font-weight: 500; font-size: 12px; }
 .fills .num { text-align: right; }
 #diag-result { white-space: pre-wrap; word-break: break-all; }
+
+/* 같이 쓰는 사람 / 매매자 */
+body.member .owner-only { display: none !important; }
+.seg { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.seg button { padding: 5px 12px; font-size: 13px; background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); }
+.seg button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.trader-filter { display: flex; gap: 4px; flex-wrap: wrap; margin: 0 0 10px; }
+.trader-filter button { padding: 4px 11px; font-size: 12px; border-radius: 999px; background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); }
+.trader-filter button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.trader-pick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
+.who { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--panel); border: 1px solid var(--line); color: var(--text); margin-left: 6px; }
+#rules-traders { margin-bottom: 8px; }
+.members { list-style: none; padding: 0; margin: 8px 0; }
+.members li { display: flex; align-items: center; gap: 6px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.members li b { flex: 1; }
+.members li button { padding: 4px 9px; font-size: 12px; }
+.inline-form { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; margin: 6px 0; }
+.inline-form label { flex: 1; min-width: 120px; margin: 0; }
+.legend .avg-key { color: var(--avg); font-weight: 600; }
+:root { --avg: #f5c542; }

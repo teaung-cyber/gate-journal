@@ -19,13 +19,62 @@ def position_id(p: dict) -> str:
     return f"{p['contract']}-{int(p['first_open_time'])}-{int(p['time'])}"
 
 
-def candle_ranges(open_t: int, close_t: int, now: int) -> dict[str, tuple[int, int]]:
-    """차트별로 진입 전후 얼마나 보여줄지."""
+INTERVALS = ("7d", "1d", "15m", "5m", "1m")
+# Gate 는 각 간격의 최근 10000개 캔들만 줍니다 → 1분봉 ≈ 6.9일, 5분봉 ≈ 34일 전까지만 받을 수 있음
+HISTORY_LIMIT = {"1m": 9900 * 60, "5m": 9900 * 300}
+
+
+def candle_ranges(open_t: int, close_t: int, now: int) -> dict[str, list[tuple[int, int]]]:
+    """차트별로 진입 전후 얼마나 보여줄지. 오래 들고 있던 1분봉은 진입 쪽 + 청산 쪽 두 구간만."""
+    one_min = [(open_t - 2 * 3600, min(close_t + 3600, now))]
+    if close_t - open_t > 2 * DAY:
+        one_min = [(open_t - 2 * 3600, open_t + DAY), (close_t - DAY, min(close_t + 3600, now))]
     return {
-        "7d": (open_t - 104 * 7 * DAY, min(close_t + 8 * 7 * DAY, now)),
-        "1d": (open_t - 180 * DAY, min(close_t + 20 * DAY, now)),
-        "15m": (open_t - 24 * 3600, min(close_t + 8 * 3600, now)),
+        "7d": [(open_t - 104 * 7 * DAY, min(close_t + 8 * 7 * DAY, now))],
+        "1d": [(open_t - 180 * DAY, min(close_t + 20 * DAY, now))],
+        "15m": [(open_t - 24 * 3600, min(close_t + 8 * 3600, now))],
+        "5m": [(open_t - 8 * 3600, min(close_t + 3 * 3600, now))],
+        "1m": one_min,
     }
+
+
+def store_candles(conn, gate, pid: str, contract: str, open_t: int, close_t: int, now: int,
+                  intervals=INTERVALS, log=print) -> None:
+    ranges = candle_ranges(open_t, close_t, now)
+    for interval in intervals:
+        data: dict[int, dict] = {}
+        try:
+            for a, b in ranges[interval]:
+                for c in gate.candles(contract, interval, a, b):
+                    data[c["t"]] = c
+        except GateError as e:
+            log(f"    {interval} 캔들 실패: {e}")
+        conn.execute(
+            "INSERT OR REPLACE INTO candles VALUES (?,?,?)",
+            (pid, interval, json.dumps([data[k] for k in sorted(data)], separators=(",", ":"))),
+        )
+
+
+def backfill_short_intervals(conn, gate, now: int, log=print, limit: int = 80) -> int:
+    """1분·5분봉이 없는 최근 포지션에 채워 넣기 (기능 추가 전에 받은 포지션용). 한 번에 limit건까지."""
+    done = 0
+    for interval in ("5m", "1m"):
+        oldest = now - HISTORY_LIMIT[interval] + 3 * 3600
+        rows = conn.execute(
+            """SELECT id, contract, open_time, close_time FROM positions p
+               WHERE open_time >= ? AND NOT EXISTS
+                 (SELECT 1 FROM candles c WHERE c.position_id=p.id AND c.interval=?)
+               ORDER BY close_time DESC""",
+            (oldest, interval),
+        ).fetchall()
+        for r in rows:
+            if done >= limit:
+                return done
+            store_candles(conn, gate, r["id"], r["contract"], r["open_time"], r["close_time"], now, (interval,), log)
+            done += 1
+    if done:
+        log(f"1분·5분봉 채우기: {done}건")
+    return done
 
 
 def local_day(ts: float) -> str:
@@ -84,17 +133,13 @@ def sync(days: int | None = None, log=print) -> dict:
             except GateError as e:
                 log(f"    체결 내역 실패: {e}")
 
-            # 3) 차트 스냅샷 (주봉/일봉/15분봉)
-            for interval, (a, b) in candle_ranges(open_t, close_t, now).items():
-                try:
-                    data = gate.candles(p["contract"], interval, a, b)
-                except GateError as e:
-                    log(f"    {interval} 캔들 실패: {e}")
-                    data = []
-                conn.execute(
-                    "INSERT OR REPLACE INTO candles VALUES (?,?,?)",
-                    (pid, interval, json.dumps(data, separators=(",", ":"))),
-                )
+            # 3) 차트 스냅샷 (주봉/일봉/15분/5분/1분봉)
+            store_candles(conn, gate, pid, p["contract"], open_t, close_t, now, log=log)
+            conn.commit()
+
+        # 3-1) 예전에 받은 포지션에 1분·5분봉 채우기
+        backfill_short_intervals(conn, gate, now, log=log)
+        conn.commit()
 
         # 4) 일간 수익률 계산용 — 그날 시작 잔고
         diag = {"t": now, "book_entries": None, "book_error": None, "equity": None, "equity_error": None}

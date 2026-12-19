@@ -42,27 +42,40 @@ def _secret() -> bytes:
     return s.encode()
 
 
-def _pw_tag() -> str:
-    # 비밀번호를 바꾸면 기존 세션이 모두 무효가 되도록
-    return hashlib.sha256(os.getenv("APP_PASSWORD_HASH", "").encode()).hexdigest()[:12]
+def _pw_tag(pw_hash: str) -> str:
+    # 비밀번호를 바꾸면 그 사람의 기존 세션이 모두 무효가 되도록
+    return hashlib.sha256((pw_hash or "").encode()).hexdigest()[:12]
 
 
-def make_token() -> str:
+def _b64(s: str) -> str:
+    return base64.urlsafe_b64encode(s.encode()).decode().rstrip("=")
+
+
+def _unb64(s: str) -> str:
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)).decode()
+
+
+def make_token(uid: str, pw_hash: str) -> str:
     exp = int(time.time()) + SESSION_DAYS * 86400
-    body = f"{exp}.{_pw_tag()}"
+    body = f"{exp}.{_b64(uid)}.{_pw_tag(pw_hash)}"
     sig = hmac.new(_secret(), body.encode(), hashlib.sha256).hexdigest()
     return f"{body}.{sig}"
 
 
-def check_token(token: str | None) -> bool:
+def check_token(token: str | None, hash_for) -> str | None:
+    """올바른 토큰이면 사용자 id, 아니면 None. hash_for(uid) → 그 사람의 비밀번호 해시."""
     if not token:
-        return False
+        return None
     try:
-        exp, tag, sig = token.split(".")
-    except ValueError:
-        return False
-    good = hmac.new(_secret(), f"{exp}.{tag}".encode(), hashlib.sha256).hexdigest()
-    return hmac.compare_digest(sig, good) and tag == _pw_tag() and int(exp) > time.time()
+        exp, uid_b64, tag, sig = token.split(".")
+        uid = _unb64(uid_b64)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    good = hmac.new(_secret(), f"{exp}.{uid_b64}.{tag}".encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, good) or int(exp) <= time.time():
+        return None
+    h = hash_for(uid)
+    return uid if h and tag == _pw_tag(h) else None
 
 
 # 로그인 시도 제한: IP당 10분에 5번
