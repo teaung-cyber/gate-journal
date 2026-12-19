@@ -63,6 +63,15 @@ CREATE TABLE IF NOT EXISTS daily_balance (
     start_balance REAL                    -- 그날 시작 시점 선물 계정 잔고
 );
 
+CREATE TABLE IF NOT EXISTS protect (     -- 게이트에 걸어 둔 손절/익절 (가격 조건 주문에서 찾음)
+    position_id TEXT PRIMARY KEY,
+    sl          REAL,
+    tp          REAL,
+    sl_hit      INTEGER DEFAULT 0,        -- 손절 주문이 체결돼서 청산됨
+    tp_hit      INTEGER DEFAULT 0,
+    detail      TEXT                      -- JSON: 손절/익절 변경 기록
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -85,6 +94,9 @@ def _migrate(conn) -> None:
         if col not in cols:
             conn.execute(f"ALTER TABLE reviews ADD COLUMN {col} {typ}")
     jcols = {r["name"] for r in conn.execute("PRAGMA table_info(journals)")}
+    for col in ("sl_price", "tp_price"):  # 내가 정한 손절/익절가 (게이트 주문이 없을 때)
+        if col not in jcols:
+            conn.execute(f"ALTER TABLE journals ADD COLUMN {col} REAL")
     if "trader" not in jcols:
         conn.execute("ALTER TABLE journals ADD COLUMN trader TEXT DEFAULT ''")  # 형 / 동생 ...
 

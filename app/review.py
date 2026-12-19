@@ -147,6 +147,27 @@ def build_prompt(conn, pid: str) -> str:
         f"- 가격 변동(방향 기준): {move:+.2f}%",
         f"- 실현 손익: {p['pnl']:+.4f} USDT (가격손익 {p['pnl_pnl']:+.4f}, 수수료 {p['pnl_fee']:+.4f}, 펀딩 {p['pnl_fund']:+.4f})",
     ]
+    pr = conn.execute("SELECT * FROM protect WHERE position_id=?", (pid,)).fetchone()
+    msl, mtp = (j["sl_price"], j["tp_price"]) if j else (None, None)
+    if pr or msl or mtp:
+        parts.append("\n# 손절 / 익절")
+        if pr:
+            d = json.loads(pr["detail"] or "{}")
+            if pr["sl"]:
+                moved = d.get("sl_history") or []
+                parts.append(f"- 게이트 손절 주문: {pr['sl']:g}" + (" (이 주문이 체결돼 청산됨)" if pr["sl_hit"] else "")
+                             + (f" · 손절가 변경 기록: {' → '.join(f'{x:g}' for x in moved)}" if len(moved) > 1 else ""))
+            if pr["tp"]:
+                parts.append(f"- 게이트 익절 주문: {pr['tp']:g}" + (" (이 주문이 체결돼 청산됨)" if pr["tp_hit"] else ""))
+        else:
+            parts.append("- 게이트에 걸어 둔 손절/익절 주문 없음")
+        if msl:
+            parts.append(f"- 트레이더가 적은 손절가: {msl:g}")
+        if mtp:
+            parts.append(f"- 트레이더가 적은 익절가: {mtp:g}")
+    else:
+        parts.append("\n# 손절 / 익절\n- 게이트 손절 주문도, 적어 둔 손절가도 없음")
+
     if fills:
         parts.append("\n# 체결 내역 (+매수 / -매도)")
         for f in fills:

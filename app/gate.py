@@ -70,6 +70,21 @@ class GateClient:
                 return out
             offset += limit
 
+    def price_orders_finished(self, since: int, max_pages: int = 50) -> list[dict]:
+        """끝난 가격 조건 주문 (포지션 손절/익절 포함). 최신순이라 since 보다 오래된 것이 나오면 멈춤."""
+        out, offset, limit = [], 0, 100
+        for _ in range(max_pages):
+            page = self._get(
+                f"/futures/{config.SETTLE}/price_orders",
+                {"status": "finished", "limit": limit, "offset": offset},
+                private=True,
+            )
+            out.extend(page)
+            if len(page) < limit or min(float(o.get("create_time") or 0) for o in page) < since:
+                break
+            offset += limit
+        return [o for o in out if float(o.get("create_time") or 0) >= since]
+
     def my_trades(self, contract: str, start: int, end: int) -> list[dict]:
         """체결 내역 (분할 진입/청산 표시용)."""
         out, offset, limit = [], 0, 1000

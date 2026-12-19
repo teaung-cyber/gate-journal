@@ -350,3 +350,9 @@ select { font: inherit; }
   .cmp .v { font-size: 15px; }
   .cmp .who-name { font-size: 13px; }
 }
+.review-running { background: var(--panel-2); border: 1px solid var(--accent); border-radius: 8px; padding: 10px 12px; font-size: 13px; }
+:root { --sl: #ff8a3d; --tp: #3dd6c6; }
+.legend .sl-key { color: var(--sl); font-weight: 600; }
+.legend .tp-key { color: var(--tp); font-weight: 600; }
+.hit { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: rgba(255,138,61,.18); color: var(--sl); margin-left: 4px; }
+.hit.tp { background: rgba(61,214,198,.16); color: var(--tp); }

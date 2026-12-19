@@ -147,6 +147,20 @@ def sync(days: int | None = None, log=print) -> dict:
             if n:
                 log(f"매매자 자동 분류: {n}건")
 
+        # 3-0b) 손절/익절 주문 연결 (처음 한 번은 90일치)
+        from . import protect
+
+        try:
+            backfilled = db.get_setting(conn, "protect_backfilled")
+            since = (start - DAY) if backfilled else now - 90 * DAY
+            orders = gate.price_orders_finished(since)
+            n = protect.match(conn, orders)
+            db.set_setting(conn, "protect_backfilled", True)
+            if n:
+                log(f"손절/익절 주문 연결: {n}건")
+        except GateError as e:
+            log(f"손절/익절 주문 조회 실패 (차트에 손절선이 안 나올 수 있음): {e}")
+
         # 3-1) 예전에 받은 포지션에 1분·5분봉 채우기
         backfill_short_intervals(conn, gate, now, log=log)
         conn.commit()

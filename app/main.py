@@ -344,6 +344,9 @@ def position(pid: str):
                 for r in conn.execute("SELECT * FROM candles WHERE position_id=?", (pid,))
             },
             "journal": dict(j) if j else None,
+            "review_job": _job_view(pid, REVIEW_JOBS[pid]) if pid in REVIEW_JOBS else None,
+            "protect": (lambda r: {**dict(r), "detail": json.loads(r["detail"] or "{}")} if r else None)(
+                conn.execute("SELECT * FROM protect WHERE position_id=?", (pid,)).fetchone()),
             "reviews": [
                 dict(r)
                 for r in conn.execute(
@@ -353,12 +356,21 @@ def position(pid: str):
         }
 
 
-JOURNAL_FIELDS = ("reason", "setup", "plan", "emotion", "reflection", "tags", "rating")
+JOURNAL_FIELDS = ("reason", "setup", "plan", "emotion", "reflection", "tags", "rating", "sl_price", "tp_price")
+
+
+def _num(v):
+    try:
+        f = float(str(v).replace(",", "").strip())
+        return f if f > 0 else None
+    except (TypeError, ValueError):
+        return None
 
 
 @app.put("/api/position/{pid}/journal")
 def save_journal(pid: str, request: Request, data: dict = Body(...)):
     vals = {k: data.get(k, "" if k != "rating" else 0) for k in JOURNAL_FIELDS}
+    vals["sl_price"], vals["tp_price"] = _num(data.get("sl_price")), _num(data.get("tp_price"))
     with db.session() as conn:
         if not conn.execute("SELECT 1 FROM positions WHERE id=?", (pid,)).fetchone():
             raise HTTPException(404, "포지션을 찾을 수 없습니다")
@@ -397,16 +409,56 @@ def put_trader(pid: str, trader: str = Body(..., embed=True)):
     return {"ok": True}
 
 
+# ---------- 리뷰는 서버에서 따로 작성 (휴대폰이 다른 앱으로 가도 계속) ----------
+REVIEW_JOBS: dict[str, dict] = {}
+JOBS_LOCK = threading.Lock()
+
+
+def _run_review(pid: str) -> None:
+    try:
+        result = review.generate(pid)
+        job = {"status": "done", "result": result}
+    except KeyError:
+        job = {"status": "error", "error": "포지션을 찾을 수 없습니다"}
+    except Exception as e:  # RuntimeError(안내 문구) 포함
+        job = {"status": "error", "error": str(e)[:500]}
+    with JOBS_LOCK:
+        REVIEW_JOBS[pid].update(job, finished=int(time.time()))
+
+
+def _job_view(pid: str, j: dict) -> dict:
+    return {"pid": pid, **{k: j.get(k) for k in ("status", "started", "finished", "error", "label")}}
+
+
 @app.post("/api/position/{pid}/review")
-def make_review(pid: str):
+def make_review(pid: str, request: Request, data: dict = Body(default={})):
+    """리뷰 작성을 시작하고 바로 돌아옵니다. 결과는 /api/reviews/jobs 로 확인."""
     if not review.api_available():
         raise HTTPException(400, "Claude API 키가 없습니다. '프롬프트 복사'를 사용하세요.")
-    try:
-        return review.generate(pid)
-    except KeyError:
-        raise HTTPException(404, "포지션을 찾을 수 없습니다")
-    except RuntimeError as e:
-        raise HTTPException(502, str(e))
+    if data.get("journal") is not None:  # 버튼 누를 때의 일지 내용까지 한 번에 저장
+        save_journal(pid, request, data=data["journal"])
+    with db.session() as conn:
+        row = conn.execute("SELECT contract, side FROM positions WHERE id=?", (pid,)).fetchone()
+        if not row:
+            raise HTTPException(404, "포지션을 찾을 수 없습니다")
+    label = f"{symbol(row['contract'])} {'롱' if row['side'] == 'long' else '숏'}"
+    with JOBS_LOCK:
+        cur = REVIEW_JOBS.get(pid)
+        if cur and cur["status"] == "running":
+            return _job_view(pid, cur)
+        # 오래된 완료 기록 정리
+        for k in [k for k, j in REVIEW_JOBS.items() if j["status"] != "running" and time.time() - j.get("finished", 0) > 1800]:
+            REVIEW_JOBS.pop(k, None)
+        REVIEW_JOBS[pid] = {"status": "running", "started": int(time.time()), "label": label}
+        view = _job_view(pid, REVIEW_JOBS[pid])
+    threading.Thread(target=_run_review, args=(pid,), daemon=True).start()
+    return view
+
+
+@app.get("/api/reviews/jobs")
+def review_jobs():
+    with JOBS_LOCK:
+        return {"jobs": [_job_view(pid, j) for pid, j in REVIEW_JOBS.items()]}
 
 
 @app.post("/api/position/{pid}/review/manual")
@@ -496,6 +548,13 @@ def diagnostics(request: Request):
     check("잔고 내역 (최근 30일)", book(30))
     check("청산 포지션 (최근 30일)", lambda: f"{len(g.position_close(now - 30 * 86400, now))}건")
     check("통합 계정 모드", lambda: g.unified_mode())
+
+    def price_orders():
+        rows = g.price_orders_finished(now - 30 * 86400, max_pages=3)
+        kinds = sorted({f"{r.get('order_type') or '?'}/{r.get('finish_as') or r.get('status') or '?'}" for r in rows})
+        return f"{len(rows)}건 · {', '.join(kinds[:8]) or '-'}"
+
+    check("손절/익절 주문 (최근 30일)", price_orders)
     c = review.check_key()
     out.append({"name": "Claude API 키", "ok": c["ok"], "detail": f"{c['shape']}\n   {c['detail']}"})
     with db.session() as conn:

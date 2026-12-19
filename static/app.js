@@ -267,11 +267,28 @@ async function openPosition(pid) {
     stat('보유 시간', duration(p.close_time - p.open_time)),
     stat('수수료 / 펀딩', `${signed(p.pnl_fee, 2)} / ${signed(p.pnl_fund, 2)}`),
   ].join('');
+  {
+    const pr = data.protect, j0 = data.journal || {};
+    const sl = j0.sl_price || pr?.sl, tp = j0.tp_price || pr?.tp;
+    const how = pr?.sl_hit ? '<span class="hit">손절 체결</span>' : pr?.tp_hit ? '<span class="hit tp">익절 체결</span>' : '';
+    $('#pos-stats').insertAdjacentHTML('beforeend',
+      stat('손절가', sl ? price(sl) + (pr?.sl_hit && !j0.sl_price ? ' <span class="hit">체결</span>' : '') : '<span class="muted">없음</span>')
+      + stat('익절가', tp ? price(tp) + (pr?.tp_hit && !j0.tp_price ? ' <span class="hit tp">체결</span>' : '') : '<span class="muted">없음</span>')
+      + stat('청산 방식', how || '<span class="muted">직접 청산</span>'));
+  }
 
   // 일지
   const j = data.journal || {};
   const form = $('#journal-form');
   for (const k of ['reason', 'setup', 'plan', 'emotion', 'reflection', 'tags']) form.elements[k].value = j[k] || '';
+  for (const k of ['sl_price', 'tp_price']) form.elements[k].value = j[k] ? String(j[k]) : '';
+  const pr = data.protect;
+  form.elements.sl_price.placeholder = pr?.sl ? `게이트 주문 ${price(pr.sl)}` : '예: 640.5';
+  form.elements.tp_price.placeholder = pr?.tp ? `게이트 주문 ${price(pr.tp)}` : '예: 680';
+  const moved = pr?.detail?.sl_history?.length > 1 ? ` · 손절가를 ${pr.detail.sl_history.length - 1}번 옮김 (${pr.detail.sl_history.map(price).join(' → ')})` : '';
+  $('#protect-note').textContent = pr
+    ? `게이트에 걸어 둔 주문에서 찾았어요${pr.sl_hit ? ' — 손절 주문이 체결돼서 청산됨' : pr.tp_hit ? ' — 익절 주문이 체결돼서 청산됨' : ''}${moved}. 칸에 적으면 그 값으로 그려요.`
+    : '게이트에 걸어 둔 손절/익절 주문이 없으면, 정해 둔 가격을 적어 두세요. 차트에 선으로 그려지고 리뷰에도 들어가요.';
   setRating(j.rating || 0);
   setTrader(j.trader || '');
   state.dirty = false;
@@ -280,6 +297,9 @@ async function openPosition(pid) {
   renderReviews();
   $('#manual-review-text').value = '';
   $('#manual-review').open = false;
+  const job = data.review_job;
+  setReviewBusy(job?.status === 'running');
+  if (job?.status === 'running') { reviewJobs.set(pid, job); pollJobs(); }
 
   const wasOpen = !$('#drawer').hidden;
   if (!wasOpen) state.opener = document.activeElement;
@@ -289,6 +309,18 @@ async function openPosition(pid) {
   document.body.style.overflow = 'hidden';
   drawChart(state.interval);
   if (!wasOpen) $('#drawer-close').focus({ preventScroll: true });
+}
+
+// 손절/익절: 일지에 적은 값이 있으면 그걸, 없으면 게이트 주문에서 찾은 값
+function protectLevels() {
+  const f = $('#journal-form').elements, pr = state.pos?.protect || {};
+  const n = (v) => { const x = parseFloat(String(v || '').replace(/,/g, '')); return x > 0 ? x : null; };
+  const sl = n(f.sl_price.value), tp = n(f.tp_price.value);
+  return {
+    sl: sl ?? pr.sl ?? null, tp: tp ?? pr.tp ?? null,
+    slSrc: sl ? '적은 값' : pr.sl ? '게이트 주문' : '', tpSrc: tp ? '적은 값' : pr.tp ? '게이트 주문' : '',
+    slHit: !sl && !!pr.sl_hit, tpHit: !tp && !!pr.tp_hit,
+  };
 }
 
 function closeDrawer() {
@@ -409,8 +441,17 @@ function drawChart(iv) {
     localization: { locale: 'ko-KR' },
   });
   state.chart = chart;
+  const lv = protectLevels();
+  const pp = state.pos.position;
+  const keep = [pp.entry_price, pp.exit_price, lv.sl, lv.tp].filter((v) => v > 0);
   const series = chart.addCandlestickSeries({
     upColor: up, downColor: down, borderUpColor: up, borderDownColor: down, wickUpColor: up, wickDownColor: down,
+    // 손절/익절선이 화면 밖으로 나가지 않게 가격 축 범위에 포함
+    autoscaleInfoProvider: (orig) => {
+      const r = orig();
+      if (!r || !r.priceRange) return r;
+      return { ...r, priceRange: { minValue: Math.min(r.priceRange.minValue, ...keep), maxValue: Math.max(r.priceRange.maxValue, ...keep) } };
+    },
   });
   series.setData(rows.map((r) => ({ time: TZ_SHIFT(r.t), open: r.o, high: r.h, low: r.l, close: r.c })));
   const vol = chart.addHistogramSeries({ priceScaleId: 'vol', priceFormat: { type: 'volume' } });
@@ -458,7 +499,9 @@ function drawChart(iv) {
   });
   series.setMarkers(markers);
   series.createPriceLine({ price: p.entry_price, color: cssVar('--avg'), lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid, title: '평단' });
-  series.createPriceLine({ price: p.exit_price, color: p.pnl >= 0 ? up : down, lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed });
+  series.createPriceLine({ price: p.exit_price, color: p.pnl >= 0 ? up : down, lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, title: '청산' });
+  if (lv.sl) series.createPriceLine({ price: lv.sl, color: cssVar('--sl'), lineWidth: 2, lineStyle: LightweightCharts.LineStyle.LargeDashed, title: lv.slHit ? '손절✓' : '손절' });
+  if (lv.tp) series.createPriceLine({ price: lv.tp, color: cssVar('--tp'), lineWidth: 2, lineStyle: LightweightCharts.LineStyle.LargeDashed, title: lv.tpHit ? '익절✓' : '익절' });
 
   // 처음 보이는 구간: 진입 전후
   const span = { '1m': [60 * 60, 30 * 60], '5m': [3 * 3600, 90 * 60], '15m': [6 * 3600, 3 * 3600], '1d': [90 * 86400, 12 * 86400], '7d': [80 * 7 * 86400, 6 * 7 * 86400] }[iv];
@@ -511,7 +554,7 @@ function markDirty() {
 function journalBody() {
   const f = $('#journal-form').elements;
   const body = { rating: state.rating, trader: state.trader };
-  for (const k of ['reason', 'setup', 'plan', 'emotion', 'reflection', 'tags']) body[k] = f[k].value;
+  for (const k of ['reason', 'setup', 'plan', 'emotion', 'reflection', 'tags', 'sl_price', 'tp_price']) body[k] = f[k].value;
   return body;
 }
 async function saveJournal() {
@@ -539,7 +582,10 @@ async function flushJournal() {
   }
   return true;
 }
-$('#journal-form').addEventListener('input', markDirty);
+$('#journal-form').addEventListener('input', (e) => {
+  markDirty();
+  if (['sl_price', 'tp_price'].includes(e.target.name)) { clearTimeout(state.redrawT); state.redrawT = setTimeout(() => drawChart(state.interval), 500); }
+});
 $('#journal-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   try { await saveJournal(); toast('일지를 저장했습니다'); } catch (err) { toast(err.message, true); }
@@ -558,21 +604,53 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 window.addEventListener('pagehide', emergencySave);
 window.addEventListener('beforeunload', (e) => { if (state.dirty) { emergencySave(); } });
 
-$('#btn-review').addEventListener('click', async (e) => {
-  const btn = e.currentTarget;
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner"></span>리뷰 작성 중… (최대 1~2분)';
+// ---------- 리뷰: 서버가 따로 작성하고, 이 화면은 결과만 확인 ----------
+const reviewJobs = new Map();  // pid → 마지막으로 본 상태
+let jobTimer = null;
+function setReviewBusy(busy) {
+  const btn = $('#btn-review');
+  btn.disabled = busy || !state.status.has_claude;
+  btn.innerHTML = busy ? '<span class="spinner"></span>리뷰 작성 중…' : '리뷰 생성';
+  $('#review-running').hidden = !busy;
+}
+async function pollJobs() {
+  clearTimeout(jobTimer);
+  let jobs = [];
+  try { jobs = (await api('/api/reviews/jobs')).jobs; } catch { jobTimer = setTimeout(pollJobs, 8000); return; }
+  let running = false;
+  for (const j of jobs) {
+    const prev = reviewJobs.get(j.pid);
+    if (j.status === 'running') { running = true; reviewJobs.set(j.pid, j); continue; }
+    if (prev && prev.status === 'running') {  // 방금 끝남
+      reviewJobs.set(j.pid, j);
+      if (j.status === 'done') toast(`${j.label} 리뷰 완료 ✅`);
+      else toast(`${j.label} 리뷰 실패: ${j.error}`, true);
+      if (state.pos?.position.id === j.pid) {
+        const fresh = await api(`/api/position/${encodeURIComponent(j.pid)}`);
+        state.pos.reviews = fresh.reviews;
+        renderReviews();
+        setReviewBusy(false);
+      }
+      if (j.status === 'done') { loadUsage().catch(() => {}); if (state.day) loadDay(state.day); }
+    }
+  }
+  if (running) jobTimer = setTimeout(pollJobs, 4000);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pollJobs(); });
+
+$('#btn-review').addEventListener('click', async () => {
+  const pid = state.pos.position.id;
+  clearTimeout(saveTimer);
+  setReviewBusy(true);
   try {
-    await saveJournal(); // 일지부터 저장해서 최신 내용으로 리뷰
-    $('#reviews').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    const r = await api(`/api/position/${encodeURIComponent(state.pos.position.id)}/review`, { method: 'POST' });
-    state.pos.reviews.unshift(r);
-    renderReviews();
-    loadUsage();
-    toast(`리뷰 완료 · ${usd(r.cost_usd)}`);
-  } catch (err) { toast(err.message, true); }
-  btn.disabled = !state.status.has_claude;
-  btn.textContent = '리뷰 생성';
+    // 일지 저장 + 리뷰 시작을 한 번에 (요청은 곧바로 끝나요)
+    const j = await api(`/api/position/${encodeURIComponent(pid)}/review`, { method: 'POST', body: { journal: journalBody() } });
+    state.dirty = false;
+    $('#save-state').textContent = `저장됨 ${hm(Date.now() / 1000)}`;
+    reviewJobs.set(pid, j);
+    toast('리뷰 작성 시작 — 다른 화면이나 앱으로 가도 계속 써져요');
+    pollJobs();
+  } catch (err) { toast(err.message, true); setReviewBusy(false); }
 });
 
 $('#btn-copy-prompt').addEventListener('click', async () => {
@@ -922,4 +1000,4 @@ document.querySelectorAll('dialog').forEach((d) => d.addEventListener('close', (
 })();
 
 window.addEventListener('hashchange', route);
-loadStatus().then(route).catch((e) => toast(e.message, true));
+loadStatus().then(route).then(pollJobs).catch((e) => toast(e.message, true));
