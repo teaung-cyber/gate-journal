@@ -72,6 +72,18 @@ CREATE TABLE IF NOT EXISTS protect (     -- 게이트에 걸어 둔 손절/익�
     detail      TEXT                      -- JSON: 손절/익절 변경 기록
 );
 
+CREATE TABLE IF NOT EXISTS coach_reports (  -- Claude 코칭 리포트
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at    INTEGER,
+    scope         TEXT,      -- '' = 모두, 아니면 매매자 이름
+    days          INTEGER,
+    content       TEXT NOT NULL,
+    model         TEXT,
+    input_tokens  INTEGER,
+    output_tokens INTEGER,
+    cost_usd      REAL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT

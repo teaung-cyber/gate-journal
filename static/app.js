@@ -636,7 +636,7 @@ async function pollJobs() {
   }
   if (running) jobTimer = setTimeout(pollJobs, 4000);
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pollJobs(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { pollJobs(); pollCoach(); } });
 
 $('#btn-review').addEventListener('click', async () => {
   const pid = state.pos.position.id;
@@ -772,6 +772,114 @@ $('#btn-stats').addEventListener('click', async () => {
 });
 $('#stats-range').addEventListener('click', (e) => { const r = e.target.closest('button')?.dataset.r; if (r !== undefined) { statsState.range = r; loadStats(); } });
 $('#stats-trader').addEventListener('click', (e) => { const v = e.target.closest('button')?.dataset.v; if (v !== undefined) { statsState.trader = v; loadStats(); } });
+
+// ---------- 코칭 ----------
+const coachState = { trader: '', unit: 'month', open: null, timer: null };
+const pctOr = (v, unit) => (v == null ? '–' : unit === '%' ? v.toFixed(0) + '%' : unit === '/10' ? v.toFixed(1) : unit === '' && Math.abs(v) < 20 ? v.toFixed(2) : signed(v));
+function verdictHtml(v) {
+  const mark = (t) => (t == null ? '<span class="muted">·</span>' : t > 0 ? '<b class="good">▲ 개선</b>' : t < 0 ? '<b class="bad">▼ 악화</b>' : '<span class="muted">= 비슷</span>');
+  const tone = v.better > v.worse ? 'good' : v.worse > v.better ? 'bad' : '';
+  return `<div class="verdict ${tone}"><div class="vt">${esc(v.summary)}</div>
+    <div class="muted small">최근 ${v.days}일 ${v.cur_n}건 vs 그 전 ${v.days}일 ${v.prev_n}건</div></div>
+    <table class="stat-table vtable"><thead><tr><th></th><th class="num">그 전</th><th class="num">최근</th><th class="num"></th></tr></thead><tbody>
+    ${v.items.map((i) => `<tr><td>${esc(i.label)}</td><td class="num muted">${pctOr(i.prev, i.unit)}</td><td class="num">${pctOr(i.cur, i.unit)}</td><td class="num">${mark(i.trend)}</td></tr>`).join('')}
+    </tbody></table>
+    <p class="muted small">복수 매매·손절 없음·과매매 비율은 낮을수록 좋아요. 과정 점수는 Claude 리뷰를 받은 매매만 집계돼요.</p>`;
+}
+function trendHtml(ps) {
+  const has = ps.filter((p) => p.n);
+  if (!has.length) return '';
+  const max = Math.max(...has.map((p) => Math.abs(p.pnl)), 1e-9);
+  return `<h3 class="stat-sec">추이 <span class="seg mini" id="coach-unit"><button type="button" data-u="month" class="${coachState.unit === 'month' ? 'active' : ''}">월별</button><button type="button" data-u="week" class="${coachState.unit === 'week' ? 'active' : ''}">주별</button></span></h3>
+    <div class="trend">${ps.map((p) => {
+      const h = p.n ? Math.max(3, Math.abs(p.pnl) / max * 60) : 0;
+      return `<div class="tcol" title="${esc(p.label)}"><div class="tbar"><i class="${p.n && p.pnl < 0 ? 'neg' : 'pos'}" style="height:${h}px;${p.n && p.pnl < 0 ? 'top:60px' : 'bottom:60px'}"></i></div>
+        <div class="tl">${esc(p.label)}</div><div class="tv ${p.n ? cls(p.pnl) : 'muted'}">${p.n ? signed(p.pnl, 0) : '–'}</div>
+        <div class="tl">${p.n ? `${p.n}건 ${p.win_rate.toFixed(0)}%` : ''}</div>${p.score != null ? `<div class="tl">점수 ${p.score.toFixed(1)}</div>` : ''}</div>`;
+    }).join('')}</div>`;
+}
+function patternList(pats, strengths) {
+  const p = pats.length ? `<ul class="pats">${pats.map((x) => `<li><div class="pt">⚠️ ${esc(x.title)}</div>
+      <div class="muted small">${esc(x.detail)} · 합계 <span class="${cls(x.pnl)}">${signed(x.pnl)}</span></div><div class="small">→ ${esc(x.why)}</div></li>`).join('')}</ul>`
+    : '<p class="muted small">눈에 띄는 나쁜 패턴이 없어요 (최근 90일, 5건 이상일 때 찾아요).</p>';
+  const s = strengths.length ? `<div class="small good-list">👍 잘 되는 조합: ${strengths.map(esc).join(' · ')}</div>` : '';
+  return p + s;
+}
+async function loadCoach() {
+  const tb = $('#coach-trader');
+  tb.hidden = !multi();
+  if (multi()) tb.innerHTML = [['', '모두'], ...state.status.traders.map((n) => [n, n])].map(([v, l]) =>
+    `<button type="button" data-v="${esc(v)}" aria-pressed="${v === coachState.trader}" class="${v === coachState.trader ? 'active' : ''}">${esc(l)}</button>`).join('');
+  const q = new URLSearchParams({ unit: coachState.unit });
+  if (coachState.trader) q.set('trader', coachState.trader);
+  const d = await api('/api/coach?' + q);
+  let html = `<h3 class="stat-sec" style="margin-top:4px">나아지고 있나요?</h3>${verdictHtml(d.verdict)}${trendHtml(d.periods)}`;
+  if (d.people.length) {
+    html += `<h3 class="stat-sec">사람별 조심할 것 <span class="muted small">최근 90일</span></h3><div class="people">${d.people.map((p) =>
+      `<div class="card person"><div class="who-name">${esc(p.name)} <span class="muted small">${p.n}건</span></div>${patternList(p.patterns, p.strengths)}</div>`).join('')}</div>`;
+    const common = d.people.length > 1 ? d.people.map((p) => new Set(p.patterns.map((x) => x.title)))
+      .reduce((a, b) => new Set([...a].filter((t) => b.has(t)))) : new Set();
+    html += `<h3 class="stat-sec">둘 다 해당</h3>` + (common.size
+      ? `<ul class="pats">${[...common].map((t) => `<li><div class="pt">⚠️ ${esc(t)}</div></li>`).join('')}</ul>`
+      : '<p class="muted small">공통으로 나온 패턴이 없어요. 공통 조언은 아래 Claude 리포트에서 볼 수 있어요.</p>');
+    if (d.untagged) html += `<p class="muted small">누가 했는지 안 정한 매매 ${d.untagged}건은 사람별 분석에서 빠졌어요.</p>`;
+  } else {
+    html += `<h3 class="stat-sec">조심할 것 <span class="muted small">최근 90일</span></h3>${patternList(d.patterns, d.strengths)}`;
+  }
+  $('#coach-body').innerHTML = html;
+  const list = d.reports;
+  const scopeName = (s) => s || (multi() ? '모두' : '');
+  $('#coach-reports').innerHTML = list.length ? `<h3 class="stat-sec">지난 리포트</h3><ul class="report-list">${list.map((r) =>
+    `<li><button type="button" class="ghost" data-rid="${r.id}">${fmtDate(r.created_at)} ${esc(scopeName(r.scope))} · ${r.days}일${r.cost_usd != null ? ' · ' + usd(r.cost_usd) : ''}</button></li>`).join('')}</ul>` : '';
+  if (!coachState.open && list.length) showReport(list[0].id);
+  coachJob(d.job);
+}
+function fmtDate(ts) { const t = new Date(ts * 1000); return `${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`; }
+async function showReport(id) {
+  const r = await api('/api/coach/report/' + id);
+  coachState.open = id;
+  $('#coach-report').innerHTML = `<div class="muted small">${fmtDate(r.created_at)} · ${esc(r.scope || (multi() ? '모두' : ''))} · 최근 ${r.days}일${r.cost_usd != null ? ' · ' + usd(r.cost_usd) : ''}</div>` + md(r.content);
+  document.querySelectorAll('#coach-reports button').forEach((b) => b.classList.toggle('active', +b.dataset.rid === id));
+}
+function coachJob(job) {
+  if (!coachPrimed) { coachPrimed = true; if (job && job.status !== 'running') coachLastSeen = job.finished; }
+  const running = job?.status === 'running';
+  $('#coach-running').hidden = !running;
+  $('#coach-make').disabled = running || !state.status.has_claude;
+  clearTimeout(coachState.timer);
+  if (running) coachState.timer = setTimeout(pollCoach, 4000);
+}
+let coachLastSeen = null, coachPrimed = false;
+async function pollCoach() {
+  let d;
+  try { d = await api('/api/coach?unit=' + coachState.unit + (coachState.trader ? '&trader=' + encodeURIComponent(coachState.trader) : '')); } catch { coachState.timer = setTimeout(pollCoach, 8000); return; }
+  const j = d.job;
+  if (!coachPrimed) { coachPrimed = true; if (j && j.status !== 'running') coachLastSeen = j.finished; }
+  if (j && j.status !== 'running' && j.finished !== coachLastSeen) {
+    coachLastSeen = j.finished;
+    if (j.status === 'done') {
+      toast(`코칭 리포트 완성 (${usd(j.cost_usd)})`);
+      loadUsage().catch(() => {});
+      if ($('#coach-dialog').open) { coachState.open = null; await loadCoach(); await showReport(j.report_id); return; }
+    } else toast('코칭 리포트 실패: ' + j.error, true);
+  }
+  if ($('#coach-dialog').open) coachJob(j); else if (j?.status === 'running') coachState.timer = setTimeout(pollCoach, 4000);
+}
+$('#btn-coach').addEventListener('click', async () => {
+  $('#coach-dialog').showModal();
+  if (!state.status.has_claude) $('#coach-ai-hint').textContent = 'Claude API 키를 설정에 넣으면 코칭 리포트를 만들 수 있어요. 위 분석은 무료로 항상 볼 수 있어요.';
+  try { await loadCoach(); } catch (err) { toast(err.message, true); }
+});
+$('#coach-trader').addEventListener('click', (e) => { const v = e.target.closest('button')?.dataset.v; if (v !== undefined) { coachState.trader = v; loadCoach(); } });
+$('#coach-body').addEventListener('click', (e) => { const u = e.target.closest('button')?.dataset.u; if (u) { coachState.unit = u; loadCoach(); } });
+$('#coach-reports').addEventListener('click', (e) => { const id = e.target.closest('button')?.dataset.rid; if (id) showReport(+id); });
+$('#coach-make').addEventListener('click', async () => {
+  try {
+    const j = await api('/api/coach/report', { method: 'POST', body: { trader: coachState.trader, days: +$('#coach-days').value } });
+    coachJob(j);
+    toast('코칭 리포트를 쓰기 시작했어요');
+  } catch (err) { toast(err.message, true); }
+});
 
 $('#btn-rules').addEventListener('click', async () => {
   await loadRules('');
@@ -963,7 +1071,7 @@ $('#tabbar').addEventListener('click', (e) => {
   document.querySelectorAll('dialog[open]').forEach((d) => d.close());
   setTab(tab);
   if (tab === 'cal') window.scrollTo({ top: 0, behavior: 'smooth' });
-  else $({ stats: '#btn-stats', rules: '#btn-rules', settings: '#btn-settings' }[tab]).click();
+  else $({ stats: '#btn-stats', coach: '#btn-coach', rules: '#btn-rules', settings: '#btn-settings' }[tab]).click();
 });
 document.querySelectorAll('dialog').forEach((d) => d.addEventListener('close', () => setTab('cal')));
 
@@ -1000,4 +1108,4 @@ document.querySelectorAll('dialog').forEach((d) => d.addEventListener('close', (
 })();
 
 window.addEventListener('hashchange', route);
-loadStatus().then(route).then(pollJobs).catch((e) => toast(e.message, true));
+loadStatus().then(route).then(() => { pollJobs(); pollCoach(); }).catch((e) => toast(e.message, true));

@@ -268,18 +268,16 @@ def api_available() -> bool:
     return os.path.isdir(os.path.expanduser("~/.config/anthropic"))  # `ant auth login` 프로필
 
 
-def generate(pid: str) -> dict:
+def call_claude(system: str, prompt: str, max_tokens: int = 16000):
+    """Claude 호출 → (본문, 응답). 오류는 알아보기 쉬운 RuntimeError 로."""
     import anthropic
-
-    with db.session() as conn:
-        prompt = build_prompt(conn, pid)
 
     client = anthropic.Anthropic()
     try:
         resp = client.beta.messages.create(
             model=config.CLAUDE_MODEL,
-            max_tokens=16000,
-            system=SYSTEM,
+            max_tokens=max_tokens,
+            system=system,
             thinking={"type": "adaptive"},
             output_config={"effort": os.getenv("CLAUDE_EFFORT", "medium")},
             # 안전 분류기가 거절하면 서버에서 다른 모델로 자동 재시도
@@ -302,6 +300,13 @@ def generate(pid: str) -> dict:
     text = "".join(b.text for b in resp.content if b.type == "text").strip()
     if not text:
         raise RuntimeError(f"빈 응답 (stop_reason={resp.stop_reason})")
+    return text, resp
+
+
+def generate(pid: str) -> dict:
+    with db.session() as conn:
+        prompt = build_prompt(conn, pid)
+    text, resp = call_claude(SYSTEM, prompt)
 
     now = int(time.time())
     inp, out, cost = estimate_cost(resp.model, resp.usage)

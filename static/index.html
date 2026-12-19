@@ -21,6 +21,7 @@
     <div class="actions">
       <button id="btn-usage" class="ghost usage" title="이번 달 Claude 리뷰 비용" hidden></button>
       <button id="btn-stats" class="ghost top-only">통계</button>
+      <button id="btn-coach" class="ghost top-only">코칭</button>
       <button id="btn-rules" class="ghost top-only">매매 원칙</button>
       <button id="btn-settings" class="ghost top-only">설정</button>
       <button id="btn-sync">동기화</button>
@@ -235,6 +236,32 @@
     </form>
   </dialog>
 
+  <!-- 코칭 -->
+  <dialog id="coach-dialog" class="wide">
+    <form method="dialog" class="dialog-body">
+      <div class="stats-head">
+        <h2>코칭</h2>
+        <button value="cancel" class="ghost icon" aria-label="닫기">✕</button>
+      </div>
+      <div class="seg seg-who" id="coach-trader" hidden role="group" aria-label="누구 코칭"></div>
+      <div id="coach-body"><p class="muted">불러오는 중…</p></div>
+      <section class="card coach-ai">
+        <h3 class="stat-sec" style="margin-top:0">Claude 코칭 리포트</h3>
+        <p class="muted small" id="coach-ai-hint">위 숫자·패턴과 매매별 리뷰, 복기, 지난 리포트의 실천 항목을 모아 사람별 조언과 공통 조언, 개선 판정을 써 줘요. 1회 약 $0.1~0.3.</p>
+        <div class="row-end" style="justify-content:flex-start;gap:8px;flex-wrap:wrap">
+          <select id="coach-days" aria-label="비교 기간">
+            <option value="14">최근 14일</option><option value="30" selected>최근 30일</option>
+            <option value="60">최근 60일</option><option value="90">최근 90일</option>
+          </select>
+          <button type="button" id="coach-make">리포트 만들기</button>
+        </div>
+        <div class="review-running" id="coach-running" hidden><span class="spinner" aria-hidden="true"></span> 작성 중… 다른 화면이나 앱으로 가도 계속 써져요 (1~2분)</div>
+        <div id="coach-report" class="review"></div>
+        <div id="coach-reports"></div>
+      </section>
+    </form>
+  </dialog>
+
   <!-- 리뷰 비용 -->
   <dialog id="usage-dialog">
     <form method="dialog" class="dialog-body">
@@ -258,6 +285,8 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg><span>달력</span></button>
     <button type="button" data-tab="stats">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V5M19 20v-6"/></svg><span>통계</span></button>
+    <button type="button" data-tab="coach">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18l5-6 4 3 7-9"/><path d="M15 6h5v5"/></svg><span>코칭</span></button>
     <button type="button" data-tab="rules">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h9l3 3v13H6z"/><path d="M9 11h6M9 15h6"/></svg><span>원칙</span></button>
     <button type="button" data-tab="settings">

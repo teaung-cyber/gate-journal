@@ -12,7 +12,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, backup, config, db, envfile, review, users
+from . import auth, backup, coach, config, db, envfile, review, users
 from .gate import GateError
 
 STATIC = config.ROOT / "static"
@@ -461,6 +461,64 @@ def review_jobs():
         return {"jobs": [_job_view(pid, j) for pid, j in REVIEW_JOBS.items()]}
 
 
+# ---------- 코칭: 습관 패턴 · 나아지고 있나요 · Claude 코칭 리포트 ----------
+COACH_JOB: dict = {}
+
+
+@app.get("/api/coach")
+def coach_view(trader: str = "", unit: str = "month"):
+    with db.session() as conn:
+        if trader and trader not in users.names(conn):
+            raise HTTPException(400, "모르는 매매자입니다")
+        data = coach.overview(conn, trader, "week" if unit == "week" else "month")
+        data["reports"] = [dict(r) for r in conn.execute(
+            """SELECT id, created_at, scope, days, cost_usd, substr(content, 1, 140) AS preview
+               FROM coach_reports ORDER BY created_at DESC LIMIT 20""")]
+    with JOBS_LOCK:
+        data["job"] = dict(COACH_JOB) if COACH_JOB else None
+    return data
+
+
+@app.get("/api/coach/report/{rid}")
+def coach_report(rid: int):
+    with db.session() as conn:
+        r = conn.execute("SELECT * FROM coach_reports WHERE id=?", (rid,)).fetchone()
+    if not r:
+        raise HTTPException(404, "리포트를 찾을 수 없습니다")
+    return dict(r)
+
+
+def _run_coach(scope: str, days: int) -> None:
+    try:
+        res = coach.generate_report(scope, days)
+        job = {"status": "done", "report_id": res["id"], "cost_usd": res["cost_usd"]}
+    except Exception as e:
+        job = {"status": "error", "error": str(e)[:500]}
+    with JOBS_LOCK:
+        COACH_JOB.update(job, finished=int(time.time()))
+
+
+@app.post("/api/coach/report")
+def make_coach_report(data: dict = Body(default={})):
+    """코칭 리포트 작성을 시작하고 바로 돌아옵니다. 진행은 /api/coach 의 job 으로 확인."""
+    if not review.api_available():
+        raise HTTPException(400, "Claude API 키가 없습니다.")
+    scope = (data.get("trader") or "").strip()
+    days = int(data.get("days") or 30)
+    days = days if days in (14, 30, 60, 90) else 30
+    with db.session() as conn:
+        if scope and scope not in users.names(conn):
+            raise HTTPException(400, "모르는 매매자입니다")
+    with JOBS_LOCK:
+        if COACH_JOB.get("status") == "running":
+            return dict(COACH_JOB)
+        COACH_JOB.clear()
+        COACH_JOB.update(status="running", started=int(time.time()), scope=scope, days=days)
+        view = dict(COACH_JOB)
+    threading.Thread(target=_run_coach, args=(scope, days), daemon=True).start()
+    return view
+
+
 @app.post("/api/position/{pid}/review/manual")
 def save_manual_review(pid: str, content: str = Body(..., embed=True)):
     """claude.ai에서 받은 리뷰를 붙여넣어 저장."""
@@ -490,7 +548,9 @@ def usage():
         r = conn.execute(
             """SELECT COUNT(*) n, COALESCE(SUM(cost_usd),0) cost,
                       COALESCE(SUM(input_tokens),0) inp, COALESCE(SUM(output_tokens),0) out
-               FROM reviews WHERE cost_usd IS NOT NULL AND created_at >= ?""",
+               FROM (SELECT cost_usd, input_tokens, output_tokens, created_at FROM reviews
+                     UNION ALL SELECT cost_usd, input_tokens, output_tokens, created_at FROM coach_reports)
+               WHERE cost_usd IS NOT NULL AND created_at >= ?""",
             (int(first.timestamp()),),
         ).fetchone()
         budget = db.get_setting(conn, "monthly_budget", 20)

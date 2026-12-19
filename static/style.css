@@ -356,3 +356,36 @@ select { font: inherit; }
 .legend .tp-key { color: var(--tp); font-weight: 600; }
 .hit { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: rgba(255,138,61,.18); color: var(--sl); margin-left: 4px; }
 .hit.tp { background: rgba(61,214,198,.16); color: var(--tp); }
+
+/* ---------- 코칭 ---------- */
+.verdict { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 4px 0 10px; background: var(--panel-2); }
+.verdict .vt { font-weight: 700; font-size: 16px; }
+.verdict.good { border-color: var(--up); }
+.verdict.bad { border-color: var(--down); }
+.good { color: var(--up); }
+.bad { color: var(--down); }
+.vtable td:first-child { white-space: normal; }
+.seg.mini button { min-height: 30px; padding: 3px 10px; font-size: 12px; }
+.seg.mini { margin-left: 8px; vertical-align: middle; }
+.trend { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 4px; }
+.tcol { flex: 1 0 44px; text-align: center; font-variant-numeric: tabular-nums; }
+.tbar { position: relative; height: 120px; border-bottom: 1px dashed var(--line); }
+.tbar::after { content: ''; position: absolute; left: 0; right: 0; top: 60px; border-top: 1px solid var(--line); }
+.tbar i { position: absolute; left: 25%; width: 50%; border-radius: 3px; }
+.tbar i.pos { background: var(--up); }
+.tbar i.neg { background: var(--down); }
+.tl { font-size: 11px; color: var(--muted); }
+.tv { font-size: 13px; font-weight: 600; }
+.pats { list-style: none; padding: 0; margin: 0 0 8px; }
+.pats li { border-left: 3px solid var(--sl); background: var(--panel-2); border-radius: 0 8px 8px 0; padding: 8px 10px; margin-bottom: 6px; }
+.pats .pt { font-weight: 600; font-size: 14px; }
+.good-list { margin: 6px 0 2px; }
+.people { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
+.person { margin-bottom: 0; }
+.person .who-name { font-weight: 700; margin-bottom: 6px; }
+.coach-ai { margin-top: 14px; }
+.report-list { list-style: none; padding: 0; margin: 0; }
+.report-list button { width: 100%; text-align: left; font-size: 13px; }
+.report-list button.active { color: var(--accent); }
+#coach-report:empty { display: none; }
+#coach-days { background: var(--panel-2); color: var(--text, #e6e9ef); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-height: 44px; }
