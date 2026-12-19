@@ -147,7 +147,7 @@ async function loadMonth(month) {
       el.innerHTML += `
         <span class="cnt">${e.count}건 · ${e.wins}승</span>
         <span class="pnl ${cls(e.pnl)}"><span class="full">${signed(e.pnl)}</span><span class="short">${short(e.pnl)}</span></span>
-        ${e.pct === null ? '' : `<span class="pct ${cls(e.pnl)}">${e.pct_estimated ? '≈' : ''}${pct(e.pct)}</span>`}`;
+        ${e.pct === null ? '' : `<span class="pct ${cls(e.pnl)}"><span class="full">${e.pct_estimated ? '≈' : ''}${pct(e.pct)}</span><span class="short">${signed(e.pct, Math.abs(e.pct) >= 10 ? 0 : Math.abs(e.pct) >= 1 ? 1 : 2)}%</span></span>`}`;
       el.addEventListener('click', () => selectDay(key));
     }
     grid.appendChild(el);

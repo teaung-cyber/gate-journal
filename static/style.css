@@ -163,7 +163,7 @@ button.usage.warn { border-color: #f5b942; color: #f5b942; }
 .kv { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .bar { height: 8px; background: var(--bg); border-radius: 4px; margin-top: 12px; overflow: hidden; }
 .bar div { height: 100%; background: var(--accent); }
-.day .pnl .short { display: none; }
+.day .pnl .short, .day .pct .short { display: none; }
 
 /* ---------- 휴대폰 ---------- */
 @media (max-width: 600px) {
@@ -182,7 +182,10 @@ button.usage.warn { border-color: #f5b942; color: #f5b942; }
   .summary .v { font-size: 15px; }
   .cal-grid { gap: 3px; }
   .day { min-height: 54px; padding: 4px 3px; border-radius: 6px; align-items: center; text-align: center; }
-  .day .cnt, .day .pct { display: none; }
+  .day .cnt { display: none; }
+  .day .pct { font-size: 10px; letter-spacing: -0.3px; opacity: .85; }
+  .day .pct .full { display: none; }
+  .day .pct .short { display: inline; }
   .day .pnl { font-size: 11px; letter-spacing: -0.3px; }
   .day .pnl .full { display: none; }
   .day .pnl .short { display: inline; }
