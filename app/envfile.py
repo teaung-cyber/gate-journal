@@ -25,3 +25,14 @@ def update(values: dict[str, str]) -> None:
     # 실행 중인 설정에도 반영
     config.GATE_API_KEY = os.getenv("GATE_API_KEY", "").strip()
     config.GATE_API_SECRET = os.getenv("GATE_API_SECRET", "").strip()
+
+
+def remove(keys: list[str]) -> None:
+    if not ENV_PATH.exists():
+        return
+    lines = ENV_PATH.read_text().splitlines()
+    keep = [l for l in lines if not ("=" in l and l.split("=", 1)[0].strip() in keys)]
+    ENV_PATH.write_text("\n".join(keep) + "\n")
+    os.chmod(ENV_PATH, 0o600)
+    for k in keys:
+        os.environ.pop(k, None)

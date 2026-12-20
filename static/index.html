@@ -37,6 +37,7 @@
         <button class="ghost small" id="this-month">이번 달</button>
       </div>
       <div class="trader-filter" id="trader-filter" hidden></div>
+      <div class="trader-filter acct-filter" id="account-filter" hidden role="group" aria-label="계정"></div>
       <div class="summary" id="month-summary"></div>
       <div class="cal-grid weekdays">
         <div>월</div><div>화</div><div>수</div><div>목</div><div>금</div><div class="sat">토</div><div class="sun">일</div><div class="wk">주간</div>
@@ -163,13 +164,23 @@
     <form method="dialog" class="dialog-body" id="settings-form">
       <h2>설정 <span class="muted small" id="me-line"></span></h2>
       <div class="owner-only">
-      <h3 class="sub">Gate.io API (읽기 전용 키)</h3>
+      <h3 class="sub">Gate.io API · 메인 계정 (읽기 전용 키)</h3>
       <label>API Key <input name="gate_key" autocomplete="off" spellcheck="false"></label>
       <label>API Secret <input name="gate_secret" type="password" autocomplete="off"></label>
       <h3 class="sub">Claude API</h3>
       <label>API Key <input name="anthropic_key" type="password" autocomplete="off" placeholder="sk-ant-..."></label>
       <p class="muted small">비워 둔 칸은 바뀌지 않습니다. 키는 이 서버의 .env 파일에만 저장됩니다.</p>
       <div class="row-end"><button id="settings-save" value="default">키 저장</button></div>
+
+      <h3 class="sub">게이트 계정 여러 개</h3>
+      <p class="muted small">내 명의 다른 계정이나 서브계정의 매매도 같이 모아요. 계정마다 게이트에서 <b>읽기 전용</b> API 키(선물 읽기만, 거래·출금 끔)를 만들고 IP 허용 목록에 <b>3.37.194.51</b> 을 넣은 뒤 여기 추가하세요. 추가할 때 접속이 되는지 바로 확인해요.</p>
+      <ul class="members accounts" id="accounts-list"></ul>
+      <div class="inline-form">
+        <label>계정 이름 <input name="acc_name" maxlength="12" placeholder="예: 서브1"></label>
+        <label>API Key <input name="acc_key" autocomplete="off" spellcheck="false"></label>
+        <label>API Secret <input name="acc_secret" type="password" autocomplete="off"></label>
+        <button id="account-add" type="button">계정 추가</button>
+      </div>
 
       <h3 class="sub">같이 쓰는 사람</h3>
       <p class="muted small">각자 자기 비밀번호로 로그인합니다. 같이 쓰는 사람은 일지 작성·리뷰·동기화를 할 수 있고, 키와 설정은 바꿀 수 없습니다.</p>

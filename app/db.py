@@ -84,6 +84,14 @@ CREATE TABLE IF NOT EXISTS coach_reports (  -- Claude 코칭 리포트
     cost_usd      REAL
 );
 
+CREATE TABLE IF NOT EXISTS acct_balance (  -- 계정별 하루 시작/끝 잔고 (수익률 계산용)
+    account       TEXT NOT NULL,
+    day           TEXT NOT NULL,
+    start_balance REAL,
+    end_balance   REAL,
+    PRIMARY KEY (account, day)
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -109,6 +117,9 @@ def _migrate(conn) -> None:
     for col in ("sl_price", "tp_price"):  # 내가 정한 손절/익절가 (게이트 주문이 없을 때)
         if col not in jcols:
             conn.execute(f"ALTER TABLE journals ADD COLUMN {col} REAL")
+    pcols = {r["name"] for r in conn.execute("PRAGMA table_info(positions)")}
+    if "account" not in pcols:  # 어느 게이트 계정 ('' = 메인)
+        conn.execute("ALTER TABLE positions ADD COLUMN account TEXT DEFAULT ''")
     if "trader" not in jcols:
         conn.execute("ALTER TABLE journals ADD COLUMN trader TEXT DEFAULT ''")  # 형 / 동생 ...
 

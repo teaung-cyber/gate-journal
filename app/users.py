@@ -55,10 +55,10 @@ def auto_assign(conn) -> dict:
     return db.get_setting(conn, "auto_assign", {"default": "", "by_symbol": {}})
 
 
-def guess_trader(conn, contract: str, rule: dict | None = None) -> str:
+def guess_trader(conn, contract: str, rule: dict | None = None, account: str = "") -> str:
     rule = rule or auto_assign(conn)
     sym = contract.split("_")[0].upper()
-    t = rule.get("by_symbol", {}).get(sym) or rule.get("default") or ""
+    t = rule.get("by_symbol", {}).get(sym) or rule.get("by_account", {}).get(account or "") or rule.get("default") or ""
     return t if t in names(conn) else ""
 
 
@@ -66,14 +66,14 @@ def apply_auto_assign(conn, only_ids: list[str] | None = None) -> int:
     """매매자가 비어 있는 포지션에 규칙 적용. 이미 고른 것은 건드리지 않음."""
     rule = auto_assign(conn)
     rows = conn.execute(
-        """SELECT id, contract FROM positions p WHERE COALESCE(
+        """SELECT id, contract, COALESCE(account,'') account FROM positions p WHERE COALESCE(
              (SELECT trader FROM journals j WHERE j.position_id=p.id), '') = ''"""
     ).fetchall()
     n = 0
     for r in rows:
         if only_ids is not None and r["id"] not in only_ids:
             continue
-        t = guess_trader(conn, r["contract"], rule)
+        t = guess_trader(conn, r["contract"], rule, r["account"])
         if t:
             conn.execute(
                 """INSERT INTO journals(position_id, trader, updated_at) VALUES (?,?,strftime('%s','now'))

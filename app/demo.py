@@ -160,7 +160,7 @@ def main():
             balance += pnl
             raw = {"demo": True}
             conn.execute(
-                "INSERT INTO positions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO positions(id, contract, side, open_time, close_time, entry_price, exit_price, max_size, multiplier, pnl, pnl_pnl, pnl_fee, pnl_fund, raw) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (pid, p["contract"], p["side"], p["open_t"], p["close_t"], p["entry"], p["exit"],
                  p["size"], p["mult"], pnl, p["pnl_pnl"], p["fee"], 0.0, json.dumps(raw)),
             )

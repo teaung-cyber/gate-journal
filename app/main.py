@@ -12,7 +12,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, backup, coach, config, db, envfile, review, users
+from . import accounts, auth, backup, coach, config, db, envfile, review, users
 from .gate import GateError
 
 STATIC = config.ROOT / "static"
@@ -155,6 +155,8 @@ def summarize(row, conn) -> dict:
     p["has_journal"] = bool(j and (j["reason"] or "").strip())
     p["trader"] = (j["trader"] if j else "") or ""
     p["has_review"] = bool(conn.execute("SELECT 1 FROM reviews WHERE position_id=?", (p["id"],)).fetchone())
+    p["account"] = p.get("account") or ""
+    p["account_name"] = accounts.names(conn).get(p["account"], "?") if accounts.multi(conn) else ""
     return p
 
 
@@ -189,7 +191,9 @@ def status(request: Request):
         return {
             "me": me(request, conn),
             "traders": users.names(conn),
-            "has_gate_keys": bool(config.GATE_API_KEY and config.GATE_API_SECRET),
+            "accounts": [{"id": a["id"], "name": a["name"]} for a in accounts.all_accounts(conn)] if accounts.multi(conn) else [],
+            "sync_errors": db.get_setting(conn, "sync_errors", []),
+            "has_gate_keys": any(a["has_key"] for a in accounts.all_accounts(conn)),
             "has_claude": review.api_available(),
             "model": config.CLAUDE_MODEL,
             "last_sync": db.get_setting(conn, "last_sync"),
@@ -223,23 +227,77 @@ def trader_filter(trader: str) -> tuple[str, tuple]:
     return " AND (SELECT trader FROM journals j WHERE j.position_id=positions.id)=?", (trader,)
 
 
+def account_filter(account: str | None) -> tuple[str, tuple]:
+    if account is None or account == "*":
+        return "", ()
+    return " AND COALESCE(positions.account,'')=?", (account,)
+
+
+def balance_lookup(conn, account: str | None):
+    """day → 그날 시작 잔고 (계정 여러 개면 합계). 기록이 없는 날은 직전 날의 끝 잔고로 이어서 계산."""
+    accs = [a["id"] for a in accounts.all_accounts(conn)] if account in (None, "*") else [account]
+    legacy = {r["day"]: r["start_balance"] for r in conn.execute("SELECT * FROM daily_balance")}
+    if not accounts.multi(conn):
+        return lambda d: legacy.get(d)
+    series = {}
+    for a in accs:
+        rows = {r["day"]: (r["start_balance"], r["end_balance"]) for r in
+                conn.execute("SELECT day, start_balance, end_balance FROM acct_balance WHERE account=?", (a,))}
+        if a == accounts.MAIN:
+            for d, v in legacy.items():
+                rows.setdefault(d, (v, None))
+        series[a] = sorted(rows.items())
+
+    def at(a, d):
+        prev = None
+        for day_, (st, en) in series[a]:
+            if day_ == d:
+                return st
+            if day_ > d:
+                break
+            prev = en if en is not None else st
+        return prev
+
+    def lookup(d):
+        vals = [at(a, d) for a in accs]
+        known = [v for v in vals if v]
+        if not known:
+            return None
+        if account in (None, "*") and vals[0] is None:  # 메인 기록이 없으면 합계가 크게 틀리니 추정으로
+            return None
+        return sum(known)
+    return lookup
+
+
+def equity_snapshot(conn, account: str | None):
+    accs = [a["id"] for a in accounts.all_accounts(conn)] if account in (None, "*") else [account]
+    snaps = [db.get_setting(conn, accounts.setting_key("equity_snapshot", a)) for a in accs]
+    snaps = [x for x in snaps if x and x.get("total")]
+    if not snaps:
+        return None
+    return {"t": min(x["t"] for x in snaps), "total": sum(x["total"] for x in snaps)}
+
+
 @app.get("/api/calendar")
-def calendar(month: str, trader: str = ""):
+def calendar(month: str, trader: str = "", account: str = "*"):
     """month=YYYY-MM → 날짜별 손익. 청산일 기준으로 묶습니다."""
     first = datetime.strptime(month + "-01", "%Y-%m-%d").replace(tzinfo=config.TZ)
     nxt = (first + timedelta(days=32)).replace(day=1)
     with db.session() as conn:
         tf, targs = trader_filter(trader)
+        af, aargs = account_filter(account)
         rows = conn.execute(
-            "SELECT * FROM positions WHERE close_time >= ? AND close_time < ?" + tf + " ORDER BY close_time",
-            (int(first.timestamp()), int(nxt.timestamp()), *targs),
+            "SELECT * FROM positions WHERE close_time >= ? AND close_time < ?" + tf + af + " ORDER BY close_time",
+            (int(first.timestamp()), int(nxt.timestamp()), *targs, *aargs),
         ).fetchall()
-        balances = {r["day"]: r["start_balance"] for r in conn.execute("SELECT * FROM daily_balance")}
-        snap = db.get_setting(conn, "equity_snapshot")
+        bal_of = balance_lookup(conn, account)
+        month_days = [(first + timedelta(days=i)).strftime("%Y-%m-%d") for i in range((nxt - first).days)]
+        balances = {d: v for d in month_days if (v := bal_of(d))}
+        snap = equity_snapshot(conn, account)
         # 추정용: 스냅샷 이전에 청산된 포지션들의 (청산시각, 손익)
         closed_all = conn.execute(
-            "SELECT close_time, pnl FROM positions WHERE close_time <= ? ORDER BY close_time",
-            (snap["t"] if snap else 0,),
+            "SELECT close_time, pnl FROM positions WHERE close_time <= ?" + af + " ORDER BY close_time",
+            (snap["t"] if snap else 0, *aargs),
         ).fetchall() if snap else []
 
     def estimate_start(ts_start: int) -> float | None:
@@ -295,7 +353,7 @@ def calendar(month: str, trader: str = ""):
 
 
 @app.get("/api/stats")
-def get_stats(days: int = 0, month: str = "", trader: str = ""):
+def get_stats(days: int = 0, month: str = "", trader: str = "", account: str = "*"):
     """days=30 → 최근 30일, month=YYYY-MM → 그 달, 둘 다 없으면 전체."""
     from . import stats
 
@@ -307,24 +365,31 @@ def get_stats(days: int = 0, month: str = "", trader: str = ""):
         a, b = (now - days * 86400 if days else 0), now + 86400
     with db.session() as conn:
         tf, targs = trader_filter(trader)
+        af, aargs = account_filter(account)
         rows = conn.execute(
             """SELECT positions.*, j.trader, j.setup, j.tags, j.rating,
                       (TRIM(COALESCE(j.reason,'')) != '') AS has_journal
                FROM positions LEFT JOIN journals j ON j.position_id = positions.id
-               WHERE close_time >= ? AND close_time < ?""" + tf,
-            (a, b, *targs),
+               WHERE close_time >= ? AND close_time < ?""" + tf + af,
+            (a, b, *targs, *aargs),
         ).fetchall()
-    return stats.compute([dict(r) for r in rows])
+        names = accounts.names(conn)
+        multi = accounts.multi(conn)
+    out = stats.compute([{**dict(r), "account_name": names.get(r["account"] or "", "?")} for r in rows])
+    if not multi:
+        out["by_account"] = []
+    return out
 
 
 @app.get("/api/day/{day}")
-def day(day: str, trader: str = ""):
+def day(day: str, trader: str = "", account: str = "*"):
     a, b = day_bounds(day)
     with db.session() as conn:
         tf, targs = trader_filter(trader)
+        af, aargs = account_filter(account)
         rows = conn.execute(
-            "SELECT * FROM positions WHERE close_time >= ? AND close_time < ?" + tf + " ORDER BY open_time",
-            (a, b, *targs),
+            "SELECT * FROM positions WHERE close_time >= ? AND close_time < ?" + tf + af + " ORDER BY open_time",
+            (a, b, *targs, *aargs),
         ).fetchall()
         return {"day": day, "positions": [summarize(r, conn) for r in rows]}
 
@@ -615,10 +680,28 @@ def diagnostics(request: Request):
         return f"{len(rows)}건 · {', '.join(kinds[:8]) or '-'}"
 
     check("손절/익절 주문 (최근 30일)", price_orders)
+    with db.session() as conn:
+        extra = [a for a in accounts.all_accounts(conn, with_keys=True) if a["id"] != accounts.MAIN]
+        mname = accounts.main_name(conn) if extra else ""
+    if extra:
+        for o in out:
+            o["name"] = f"[{mname}] {o['name']}"
+    for a in extra:
+        ga = accounts.client(a)
+        check(f"[{a['name']}] 선물 계정 잔고", lambda ga=ga: {k: v for k, v in ga.account().items()
+                                                       if k in ("total", "available", "position_mode", "in_dual_mode")})
+        check(f"[{a['name']}] 청산 포지션 (최근 30일)", lambda ga=ga: f"{len(ga.position_close(now - 30 * 86400, now))}건")
+        check(f"[{a['name']}] 잔고 내역 (최근 30일)", lambda ga=ga: f"{len(ga.account_book(now - 30 * 86400, now))}건")
     c = review.check_key()
     out.append({"name": "Claude API 키", "ok": c["ok"], "detail": f"{c['shape']}\n   {c['detail']}"})
     with db.session() as conn:
         out.append({"name": "마지막 동기화 기록", "ok": True, "detail": db.get_setting(conn, "balance_diag")})
+        for a in accounts.extras(conn):
+            out.append({"name": f"[{a['name']}] 마지막 동기화 기록", "ok": True,
+                        "detail": db.get_setting(conn, accounts.setting_key("balance_diag", a["id"]))})
+        errs = db.get_setting(conn, "sync_errors", [])
+        if errs:
+            out.append({"name": "지난 동기화에서 실패한 계정", "ok": False, "detail": "\n".join(errs)})
     return {"checks": out}
 
 
@@ -743,6 +826,107 @@ def backup_status(request: Request):
     return {"latest": backup.latest(), "keep": backup.KEEP}
 
 
+# ---------- 게이트 계정 여러 개 (주인만) ----------
+@app.get("/api/accounts")
+def list_accounts(request: Request):
+    require_owner(request)
+    with db.session() as conn:
+        out = accounts.all_accounts(conn)
+        for a in out:
+            a["positions"] = conn.execute("SELECT COUNT(*) c FROM positions WHERE COALESCE(account,'')=?", (a["id"],)).fetchone()["c"]
+            a["last_sync"] = db.get_setting(conn, accounts.setting_key("last_sync_acct", a["id"]))
+        return {"accounts": out}
+
+
+def _clean_key(v) -> str:
+    return "".join(str(v or "").split()).strip("'\"")
+
+
+def _try_keys(key: str, secret: str) -> dict:
+    from .gate import GateClient
+    try:
+        a = GateClient(key, secret).account()
+    except GateError as e:
+        msg = str(e)
+        hint = ""
+        if "IP" in msg.upper() or "FORBIDDEN" in msg.upper():
+            hint = " → 이 키의 IP 허용 목록에 서버 IP(3.37.194.51)를 넣었는지 확인하세요."
+        elif "INVALID_KEY" in msg.upper() or "SIGNATURE" in msg.upper():
+            hint = " → Key / Secret 을 바꿔 넣었거나 잘못 복사했어요."
+        raise HTTPException(400, f"이 키로 게이트에 접속하지 못했어요: {msg[:200]}{hint}")
+    return {"total": a.get("total"), "position_mode": a.get("position_mode")}
+
+
+@app.post("/api/accounts")
+def add_account(request: Request, name: str = Body(...), key: str = Body(...), secret: str = Body(...)):
+    require_owner(request)
+    name, key, secret = name.strip(), _clean_key(key), _clean_key(secret)
+    if not accounts.valid_name(name):
+        raise HTTPException(400, "계정 이름은 1~12자로 해주세요")
+    if not key or not secret:
+        raise HTTPException(400, "API Key 와 Secret 을 모두 넣어 주세요")
+    with db.session() as conn:
+        existing = accounts.all_accounts(conn, with_keys=True)
+        if any(a["name"] == name for a in existing):
+            raise HTTPException(400, "이미 있는 계정 이름입니다")
+        if any(a["key"] == key for a in existing):
+            raise HTTPException(400, "이미 넣은 키예요")
+    info = _try_keys(key, secret)
+    with db.session() as conn:
+        acc_id = accounts.add(conn, name, key, secret)
+    return {"ok": True, "id": acc_id, "check": info}
+
+
+@app.put("/api/accounts/{acc_id}")
+def edit_account(request: Request, acc_id: str, data: dict = Body(...)):
+    """이름 바꾸기, 또는 키 교체 (비워 두면 그대로)."""
+    require_owner(request)
+    if acc_id == "main":
+        acc_id = accounts.MAIN
+    with db.session() as conn:
+        ids = accounts.names(conn)
+        if acc_id not in ids:
+            raise HTTPException(404, "계정을 찾을 수 없습니다")
+        name = (data.get("name") or "").strip()
+        if name and name != ids[acc_id]:
+            if not accounts.valid_name(name) or name in ids.values():
+                raise HTTPException(400, "계정 이름은 1~12자, 다른 계정과 겹치지 않게 해주세요")
+            accounts.rename(conn, acc_id, name)
+    key, secret = _clean_key(data.get("key")), _clean_key(data.get("secret"))
+    if key or secret:
+        if not (key and secret):
+            raise HTTPException(400, "키를 바꾸려면 Key 와 Secret 을 둘 다 넣어 주세요")
+        _try_keys(key, secret)
+        if acc_id == accounts.MAIN:
+            envfile.update({"GATE_API_KEY": key, "GATE_API_SECRET": secret})
+        else:
+            accounts.update_keys(acc_id, key, secret)
+    return {"ok": True}
+
+
+@app.delete("/api/accounts/{acc_id}")
+def delete_account(request: Request, acc_id: str, purge: bool = False):
+    """계정 연결 끊기. purge=true 면 그 계정에서 받은 포지션·일지·리뷰도 지움."""
+    require_owner(request)
+    with db.session() as conn:
+        if acc_id not in {a["id"] for a in accounts.extras(conn)}:
+            raise HTTPException(400, "처음 넣은 메인 계정은 지울 수 없어요 (키만 바꿀 수 있어요)")
+        accounts.remove(conn, acc_id)
+        n = 0
+        if purge:
+            ids = [r["id"] for r in conn.execute("SELECT id FROM positions WHERE account=?", (acc_id,))]
+            for t, col in (("fills", "position_id"), ("candles", "position_id"), ("journals", "position_id"),
+                           ("reviews", "position_id"), ("protect", "position_id"), ("positions", "id")):
+                conn.executemany(f"DELETE FROM {t} WHERE {col}=?", [(i,) for i in ids])
+            conn.execute("DELETE FROM acct_balance WHERE account=?", (acc_id,))
+            n = len(ids)
+        rule = users.auto_assign(conn)
+        if acc_id in rule.get("by_account", {}):
+            rule["by_account"].pop(acc_id)
+            db.set_setting(conn, "auto_assign", rule)
+    return {"ok": True, "deleted_positions": n}
+
+
 @app.get("/api/auto-assign")
 def get_auto_assign(request: Request):
     with db.session() as conn:
@@ -750,7 +934,7 @@ def get_auto_assign(request: Request):
 
 
 @app.put("/api/auto-assign")
-def put_auto_assign(request: Request, default: str = Body(""), by_symbol: dict = Body({})):
+def put_auto_assign(request: Request, default: str = Body(""), by_symbol: dict = Body({}), by_account: dict = Body({})):
     require_owner(request)
     with db.session() as conn:
         valid = users.names(conn)
@@ -761,7 +945,9 @@ def put_auto_assign(request: Request, default: str = Body(""), by_symbol: dict =
             sym = str(sym).strip().upper().replace("_USDT", "")
             if sym and who in valid:
                 clean[sym] = who
-        db.set_setting(conn, "auto_assign", {"default": default, "by_symbol": clean})
+        acc_ids = set(accounts.names(conn))
+        by_acc = {a: who for a, who in by_account.items() if a in acc_ids and who in valid}
+        db.set_setting(conn, "auto_assign", {"default": default, "by_symbol": clean, "by_account": by_acc})
     return {"ok": True}
 
 
@@ -785,6 +971,7 @@ def rename_owner(request: Request, name: str = Body(..., embed=True)):
         rule = users.auto_assign(conn)
         rule["default"] = name if rule.get("default") == old else rule.get("default", "")
         rule["by_symbol"] = {k: (name if v == old else v) for k, v in rule.get("by_symbol", {}).items()}
+        rule["by_account"] = {k: (name if v == old else v) for k, v in rule.get("by_account", {}).items()}
         db.set_setting(conn, "auto_assign", rule)
     return {"ok": True}
 

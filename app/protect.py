@@ -34,7 +34,7 @@ def _pick(cands: list[dict], close_t: int) -> dict | None:
     return max(alive or cands, key=lambda c: c["t"])
 
 
-def match(conn, orders: list[dict], only_missing: bool = True) -> int:
+def match(conn, orders: list[dict], only_missing: bool = True, account: str = "") -> int:
     """orders 를 각 포지션에 연결해 protect 테이블에 저장. 연결한 포지션 수를 돌려줌."""
     if not orders:
         return 0
@@ -44,11 +44,12 @@ def match(conn, orders: list[dict], only_missing: bool = True) -> int:
         if c:
             by_contract.setdefault(c, []).append(o)
     lo = min(float(o.get("create_time") or 0) for o in orders)
-    q = "SELECT id, contract, side, open_time, close_time, entry_price FROM positions WHERE close_time >= ?"
+    q = ("SELECT id, contract, side, open_time, close_time, entry_price FROM positions"
+         " WHERE close_time >= ? AND COALESCE(account,'') = ?")
     if only_missing:
         q += " AND id NOT IN (SELECT position_id FROM protect WHERE sl IS NOT NULL OR tp IS NOT NULL)"
     n = 0
-    for p in conn.execute(q, (lo,)).fetchall():
+    for p in conn.execute(q, (lo, account)).fetchall():
         sl, tp = [], []
         for o in by_contract.get(p["contract"], []):
             t = float(o.get("create_time") or 0)

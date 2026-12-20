@@ -389,3 +389,11 @@ select { font: inherit; }
 .report-list button.active { color: var(--accent); }
 #coach-report:empty { display: none; }
 #coach-days { background: var(--panel-2); color: var(--text, #e6e9ef); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-height: 44px; }
+
+/* ---------- 계정 여러 개 ---------- */
+.acct { font-size: 11px; padding: 1px 6px; border-radius: 4px; margin-left: 6px; color: var(--muted); border: 1px dashed var(--line); }
+.acct-filter { margin-top: 6px; }
+.accounts li { flex-wrap: wrap; }
+.accounts .acc-main { flex: 1; min-width: 160px; }
+.accounts .acc-btns { display: flex; gap: 6px; }
+button.danger { color: var(--down); }
