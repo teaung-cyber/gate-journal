@@ -9,16 +9,10 @@ const state = {
   rating: 0,
   trader: '',           // 열린 포지션의 매매자
   traderFilter: localStorage.getItem('traderFilter') || '',
-  accountFilter: localStorage.getItem('accountFilter') ?? '*',
 };
 const TRADER_NONE = '__none__';
 const multi = () => (state.status?.traders || []).length > 1;
-const multiAcc = () => (state.status?.accounts || []).length > 1;
-const tq = () => [
-  state.traderFilter && multi() ? `trader=${encodeURIComponent(state.traderFilter)}` : '',
-  multiAcc() && state.accountFilter !== '*' ? `account=${encodeURIComponent(state.accountFilter)}` : '',
-].filter(Boolean).join('&');
-const accTag = (p) => (multiAcc() && p.account_name ? `<span class="acct">${esc(p.account_name)}</span>` : '');
+const tq = () => (state.traderFilter && multi() ? `trader=${encodeURIComponent(state.traderFilter)}` : '');
 
 // ---------- 유틸 ----------
 async function api(path, opts = {}) {
@@ -109,29 +103,9 @@ async function loadStatus() {
   $('#btn-review').disabled = !s.has_claude;
   document.body.classList.toggle('member', !s.me.owner);
   if (!multi() || (state.traderFilter && state.traderFilter !== TRADER_NONE && !s.traders.includes(state.traderFilter))) state.traderFilter = '';
-  if (!multiAcc() || (state.accountFilter !== '*' && !s.accounts.some((a) => a.id === state.accountFilter))) state.accountFilter = '*';
   renderTraderFilter();
-  renderAccountFilter();
-  if (s.sync_errors?.length) $('#status-line').textContent += ' · ⚠ 실패한 계정 ' + s.sync_errors.length;
   if (s.has_claude) loadUsage();
 }
-function renderAccountFilter() {
-  const box = $('#account-filter');
-  box.hidden = !multiAcc();
-  if (!multiAcc()) return;
-  const opts = [['*', '모든 계정'], ...state.status.accounts.map((a) => [a.id, a.name])];
-  box.innerHTML = opts.map(([v, label]) => `<button type="button" data-v="${esc(v)}" class="${v === state.accountFilter ? 'active' : ''}" aria-pressed="${v === state.accountFilter}">${esc(label)}</button>`).join('');
-}
-$('#account-filter').addEventListener('click', async (e) => {
-  const v = e.target.closest('button')?.dataset.v;
-  if (v === undefined) return;
-  state.accountFilter = v;
-  localStorage.setItem('accountFilter', v);
-  renderAccountFilter();
-  const day = state.day;
-  await loadMonth(state.month);
-  if (day) await loadDay(day);
-});
 
 function renderTraderFilter() {
   const box = $('#trader-filter');
@@ -251,9 +225,9 @@ async function loadDay(day) {
   for (const p of data.positions) {
     const b = document.createElement('button');
     b.className = 'trade';
-    b.setAttribute('aria-label', `${p.symbol} ${sideKo(p.side)}${p.trader ? ', ' + p.trader : ''}${multiAcc() && p.account_name ? ', ' + p.account_name + ' 계정' : ''}, ${hm(p.open_time)}부터 ${hm(p.close_time)}까지, ${p.pnl >= 0 ? '수익' : '손실'} ${Math.abs(p.pnl).toFixed(2)} USDT${p.has_journal ? '' : ', 일지 미작성'}`);
+    b.setAttribute('aria-label', `${p.symbol} ${sideKo(p.side)}${p.trader ? ', ' + p.trader : ''}, ${hm(p.open_time)}부터 ${hm(p.close_time)}까지, ${p.pnl >= 0 ? '수익' : '손실'} ${Math.abs(p.pnl).toFixed(2)} USDT${p.has_journal ? '' : ', 일지 미작성'}`);
     b.innerHTML = `
-      <div><span class="name">${esc(p.symbol)}</span><span class="side ${p.side}">${sideKo(p.side)}</span>${multi() && p.trader ? `<span class="who">${esc(p.trader)}</span>` : ''}${accTag(p)}</div>
+      <div><span class="name">${esc(p.symbol)}</span><span class="side ${p.side}">${sideKo(p.side)}</span>${multi() && p.trader ? `<span class="who">${esc(p.trader)}</span>` : ''}</div>
       <div class="pnl ${cls(p.pnl)}">${arrow(p.pnl)}${signed(p.pnl)} <span class="small">USDT</span></div>
       <div class="meta">${hm(p.open_time)} → ${hm(p.close_time)} · ${duration(p.close_time - p.open_time)} · ${price(p.entry_price)} → ${price(p.exit_price)}</div>
       <div class="badges"><span class="${cls(p.move_pct)}">${pct(p.move_pct)}</span>
@@ -281,7 +255,7 @@ async function openPosition(pid) {
   const data = await api(`/api/position/${encodeURIComponent(pid)}`);
   state.pos = data;
   const p = data.position;
-  $('#pos-title').innerHTML = `${esc(p.symbol)} <span class="side ${p.side}">${sideKo(p.side)}</span>${multi() && data.journal?.trader ? `<span class="who">${esc(data.journal.trader)}</span>` : ''}${accTag(p)}
+  $('#pos-title').innerHTML = `${esc(p.symbol)} <span class="side ${p.side}">${sideKo(p.side)}</span>${multi() && data.journal?.trader ? `<span class="who">${esc(data.journal.trader)}</span>` : ''}
     <span class="muted">${mdhm(p.open_time)} → ${mdhm(p.close_time)}</span>`;
   $('#pos-pnl').innerHTML = `<div class="${cls(p.pnl)}">${arrow(p.pnl)}${signed(p.pnl)} <span class="small">USDT</span></div>`;
   const stat = (k, v, c = '') => `<div class="stat"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`;
@@ -662,7 +636,12 @@ async function pollJobs() {
   }
   if (running) jobTimer = setTimeout(pollJobs, 4000);
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { pollJobs(); pollCoach(); } });
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible') return;
+  pollJobs(); pollCoach();
+  try { await loadStatus(); } catch {}
+  syncIfStale();
+});
 
 $('#btn-review').addEventListener('click', async () => {
   const pid = state.pos.position.id;
@@ -782,7 +761,6 @@ async function loadStats() {
       ${k('수수료', f(o.fees))}${k('펀딩', f(o.funding))}${k('최고 매매', f(o.best), 'up')}${k('최악 매매', f(o.worst), 'down')}
     </div>`
     + (multi() && !statsState.trader ? compareCards(d.by_trader) : '')
-    + (d.by_account?.length > 1 ? statTable('계정별', d.by_account) : '')
     + statTable('종목별', d.by_symbol, '손익 낮은 순')
     + statTable('롱 / 숏', d.by_side)
     + statTable('보유 시간', d.by_hold)
@@ -917,10 +895,42 @@ $('#rules-save').addEventListener('click', async () => {
   toast(multi() ? `${state.rulesFor}의 매매 원칙을 저장했습니다` : '매매 원칙을 저장했습니다');
 });
 
-$('#btn-sync').addEventListener('click', () => {
+// 동기화: 버튼 한 번이면 바로 받아옴 (기간 지정은 설정 → 문제 확인)
+let syncBusy = false;
+async function quickSync({ silent = false } = {}) {
+  if (syncBusy || !state.status?.has_gate_keys) {
+    if (!silent && !state.status?.has_gate_keys) toast('설정에서 Gate.io API 키를 먼저 넣어 주세요', true);
+    return;
+  }
+  syncBusy = true;
+  const btn = $('#btn-sync');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span>동기화 중';
+  try {
+    const r = await api('/api/sync', { method: 'POST', body: { days: null } });
+    if (r.new) toast(`새 포지션 ${r.new}건을 가져왔어요`);
+    else if (!silent) toast('새로 청산된 포지션이 없어요 (방금 청산했다면 몇 초 뒤 다시 눌러 보세요)');
+    await loadStatus();
+    if (r.new) {
+      const day = state.day;
+      await loadMonth(state.month);
+      if (day) await loadDay(day);
+    }
+  } catch (err) { if (!silent) toast('동기화 실패: ' + err.message, true); }
+  syncBusy = false;
+  btn.disabled = false;
+  btn.textContent = '동기화';
+}
+$('#btn-sync').addEventListener('click', () => quickSync());
+// 앱을 열거나 다시 돌아오면 5분 넘게 지났을 때 알아서 한 번
+function syncIfStale() {
+  const s = state.status;
+  if (s?.has_gate_keys && (!s.last_sync || Date.now() / 1000 - s.last_sync > 300)) quickSync({ silent: true });
+}
+$('#btn-resync').addEventListener('click', () => {
   const s = state.status;
   $('#sync-desc').textContent = s.has_gate_keys
-    ? (s.last_sync ? '마지막 동기화 이후 청산된 포지션과 차트를 가져옵니다.' : '처음이면 최근 90일을 가져옵니다.')
+    ? '빠진 포지션이 있을 때 정한 기간을 처음부터 다시 받아요. 평소엔 위쪽 동기화 버튼만 누르면 돼요.'
     : '설정에서 Gate.io API 키(읽기 전용)를 먼저 입력하세요.';
   $('#sync-run').disabled = !s.has_gate_keys;
   $('#sync-log').hidden = true;
@@ -961,7 +971,6 @@ $('#btn-settings').addEventListener('click', async () => {
     f.owner_name.value = s.me.name;
     renderMembers(s.members || []);
     renderAutoAssign(await api('/api/auto-assign'));
-    loadAccounts().catch((err) => toast(err.message, true));
     const bs = await api('/api/backup/status');
     $('#backup-status').textContent = bs.latest
       ? `마지막 자동 백업: ${mdhm(bs.latest.mtime)} · ${(bs.latest.size / 1024 / 1024).toFixed(1)}MB · ${bs.latest.count}개 보관 중`
@@ -1004,54 +1013,6 @@ $('#btn-diag').addEventListener('click', async (e) => {
   } catch (err) { toast(err.message, true); }
   btn.disabled = false; btn.textContent = '연결 진단';
 });
-// ---------- 게이트 계정 여러 개 ----------
-async function loadAccounts() {
-  const { accounts } = await api('/api/accounts');
-  $('#accounts-list').innerHTML = accounts.map((a) => `
-    <li data-id="${esc(a.id)}">
-      <div class="acc-main"><b>${esc(a.name)}</b>${a.id === '' ? ' <span class="muted small">(처음 넣은 계정)</span>' : ''}
-        <div class="muted small">${a.has_key ? `키 ${esc(a.key_tail)}` : '키 없음'} · 포지션 ${a.positions}건${a.last_sync ? ' · 동기화 ' + mdhm(a.last_sync) : ''}</div></div>
-      <div class="acc-btns"><button type="button" class="ghost" data-act="rename">이름</button><button type="button" class="ghost" data-act="keys">키 교체</button>${a.id !== '' ? '<button type="button" class="ghost danger" data-act="del">삭제</button>' : ''}</div>
-    </li>`).join('');
-}
-$('#accounts-list').addEventListener('click', async (e) => {
-  const btn = e.target.closest('button'); if (!btn) return;
-  const li = btn.closest('li'), id = li.dataset.id, name = li.querySelector('b').textContent;
-  try {
-    if (btn.dataset.act === 'rename') {
-      const v = prompt('계정 이름 (12자까지)', name); if (!v || v === name) return;
-      await api(`/api/accounts/${id || 'main'}`, { method: 'PUT', body: { name: v } });
-      toast('이름을 바꿨어요');
-    } else if (btn.dataset.act === 'keys') {
-      const key = prompt(`'${name}' 새 API Key`); if (!key) return;
-      const secret = prompt(`'${name}' 새 API Secret`); if (!secret) return;
-      await api(`/api/accounts/${id || 'main'}`, { method: 'PUT', body: { key, secret } });
-      toast('키를 바꿨어요 (접속 확인 완료)');
-    } else if (btn.dataset.act === 'del') {
-      if (!confirm(`'${name}' 계정 연결을 끊을까요? 앞으로 이 계정 매매는 안 들어와요.`)) return;
-      const purge = confirm(`이미 받은 '${name}' 계정의 포지션·일지·리뷰도 지울까요?\n확인 = 지우기, 취소 = 남겨두기`);
-      const r = await api(`/api/accounts/${id}?purge=${purge}`, { method: 'DELETE' });
-      toast(purge ? `연결을 끊고 포지션 ${r.deleted_positions}건을 지웠어요` : '연결을 끊었어요 (받은 기록은 남겨둠)');
-    }
-    await loadAccounts(); await loadStatus(); renderAutoAssign(await api('/api/auto-assign'));
-    if (state.month) await loadMonth(state.month);
-  } catch (err) { toast(err.message, true); }
-});
-$('#account-add').addEventListener('click', async () => {
-  const f = $('#settings-form').elements;
-  const btn = $('#account-add');
-  btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>확인 중…';
-  try {
-    const r = await api('/api/accounts', { method: 'POST', body: { name: f.acc_name.value, key: f.acc_key.value, secret: f.acc_secret.value } });
-    f.acc_name.value = f.acc_key.value = f.acc_secret.value = '';
-    toast(`계정 추가 완료 (잔고 ${Number(r.check.total || 0).toFixed(2)} USDT) — 동기화를 누르면 매매를 가져와요`);
-    await loadAccounts(); await loadStatus(); renderAutoAssign(await api('/api/auto-assign'));
-  } catch (err) { toast(err.message, true); }
-  btn.disabled = false; btn.textContent = '계정 추가';
-});
-for (const n of ['acc_name', 'acc_key', 'acc_secret'])
-  $(`#settings-form [name=${n}]`).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#account-add').click(); } });
-
 function renderAutoAssign(rule) {
   const names = state.status.traders;
   const box = $('#auto-assign-box');
@@ -1061,17 +1022,14 @@ function renderAutoAssign(rule) {
   box.innerHTML = names.map((n) => {
     const syms = Object.keys(bySym).filter((k) => bySym[k] === n).join(', ');
     return `<label>${esc(n)}이(가) 거래하는 종목 <input data-who="${esc(n)}" class="auto-syms" value="${esc(syms)}" placeholder="예: TSLA, NVDA"></label>`;
-  }).join('') + (multiAcc() ? state.status.accounts.map((a) => `<label>'${esc(a.name)}' 계정의 매매는 <select class="auto-acc" data-acc="${esc(a.id)}"><option value="">종목·기본값 규칙대로</option>${names.map((n) => `<option ${(rule.by_account || {})[a.id] === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>`).join('') : '')
-    + `<label>그 밖의 종목 기본값 <select id="auto-default"><option value="">미지정 (직접 고르기)</option>${names.map((n) => `<option ${rule.default === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>`;
+  }).join('') + `<label>그 밖의 종목 기본값 <select id="auto-default"><option value="">미지정 (직접 고르기)</option>${names.map((n) => `<option ${rule.default === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>`;
 }
 async function saveAutoAssign() {
   if (!$('#auto-default')) throw new Error('같이 쓰는 사람(동생)을 먼저 추가하세요');
   const by_symbol = {};
   for (const inp of document.querySelectorAll('.auto-syms'))
     for (const sym of inp.value.split(/[,\s]+/).filter(Boolean)) by_symbol[sym.toUpperCase()] = inp.dataset.who;
-  const by_account = {};
-  for (const sel of document.querySelectorAll('.auto-acc')) if (sel.value) by_account[sel.dataset.acc] = sel.value;
-  await api('/api/auto-assign', { method: 'PUT', body: { default: $('#auto-default').value, by_symbol, by_account } });
+  await api('/api/auto-assign', { method: 'PUT', body: { default: $('#auto-default').value, by_symbol } });
 }
 $('#auto-save').addEventListener('click', async () => {
   try { await saveAutoAssign(); toast('자동 분류 규칙을 저장했어요'); } catch (err) { toast(err.message, true); }
@@ -1187,4 +1145,4 @@ document.querySelectorAll('dialog').forEach((d) => d.addEventListener('close', (
 })();
 
 window.addEventListener('hashchange', route);
-loadStatus().then(route).then(() => { pollJobs(); pollCoach(); }).catch((e) => toast(e.message, true));
+loadStatus().then(route).then(() => { pollJobs(); pollCoach(); syncIfStale(); }).catch((e) => toast(e.message, true));

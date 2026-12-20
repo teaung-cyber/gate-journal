@@ -77,7 +77,6 @@ def compute(rows: list[dict]) -> dict:
     return {
         "overall": overall,
         "by_trader": group(lambda r: [r.get("trader") or "미지정"]),
-        "by_account": group(lambda r: [r.get("account_name") or "메인"]),
         "by_symbol": group(lambda r: [r["contract"].removesuffix("_USDT")]),
         "by_side": group(lambda r: ["롱" if r["side"] == "long" else "숏"], ["롱", "숏"]),
         "by_hour": group(hour, [f"{h:02d}시" for h in range(24)]),

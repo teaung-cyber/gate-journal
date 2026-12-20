@@ -82,45 +82,13 @@ def local_day(ts: float) -> str:
 
 
 def sync(days: int | None = None, log=print) -> dict:
-    """모든 게이트 계정을 차례로 동기화. 한 계정이 실패해도 나머지는 계속."""
-    from . import accounts
-
+    gate = GateClient()
     now = int(time.time())
     with db.session() as conn:
-        accs = [a for a in accounts.all_accounts(conn, with_keys=True) if a["key"] and a["secret"]]
-    if not accs:
-        raise GateError("게이트 API 키가 없습니다. 설정에서 키를 넣어 주세요.")
-    multi = len(accs) > 1
-    public = accounts.client(accs[0])
-    multipliers = {c["name"]: float(c.get("quanto_multiplier") or 1) for c in public.contracts()}
-    fetched = new = 0
-    errors = []
-    for acc in accs:
-        say = (lambda m, n=acc["name"]: log(f"[{n}] {m}")) if multi else log
-        try:
-            r = _sync_account(acc, accounts.client(acc), days, now, multipliers, say)
-            fetched += r["fetched"]
-            new += r["new"]
-        except GateError as e:
-            errors.append(f"{acc['name']}: {e}")
-            say(f"실패: {e}")
-    if len(errors) == len(accs):
-        raise GateError(errors[0] if len(errors) == 1 else " / ".join(errors))
-    with db.session() as conn:
-        db.set_setting(conn, "last_sync", now)
-        db.set_setting(conn, "sync_errors", errors)
-    log(f"완료: 새 포지션 {new}건" + (f" (실패한 계정 {len(errors)}개)" if errors else ""))
-    return {"fetched": fetched, "new": new, "errors": errors}
+        last = db.get_setting(conn, "last_sync")
+        start = now - days * DAY if days else (last - DAY if last else now - 90 * DAY)
 
-
-def _sync_account(acc: dict, gate: GateClient, days: int | None, now: int, multipliers: dict, log) -> dict:
-    from . import accounts
-
-    aid = acc["id"]
-    K = lambda base: accounts.setting_key(base, aid)  # noqa: E731
-    with db.session() as conn:
-        last = db.get_setting(conn, K("last_sync_acct")) or (db.get_setting(conn, "last_sync") if aid == accounts.MAIN else None)
-        start = now - days * DAY if days else (last - DAY if last else now - 180 * DAY)
+        multipliers = {c["name"]: float(c.get("quanto_multiplier") or 1) for c in gate.contracts()}
 
         # 1) 청산된 포지션
         closed: list[dict] = []
@@ -133,7 +101,7 @@ def _sync_account(acc: dict, gate: GateClient, days: int | None, now: int, multi
         new_count = 0
         new_ids: list[str] = []
         for p in closed:
-            pid = position_id(p) if aid == accounts.MAIN else f"{aid}:{position_id(p)}"
+            pid = position_id(p)
             exists = conn.execute("SELECT 1 FROM positions WHERE id=?", (pid,)).fetchone()
             side = p["side"]
             long_px, short_px = float(p.get("long_price") or 0), float(p.get("short_price") or 0)
@@ -143,12 +111,10 @@ def _sync_account(acc: dict, gate: GateClient, days: int | None, now: int, multi
                 entry, exit_, float(p.get("max_size") or 0), multipliers.get(p["contract"], 1.0),
                 float(p.get("pnl") or 0), float(p.get("pnl_pnl") or 0),
                 float(p.get("pnl_fee") or 0), float(p.get("pnl_fund") or 0),
-                json.dumps(p), aid,
+                json.dumps(p),
             )
             conn.execute(
-                """INSERT INTO positions(id, contract, side, open_time, close_time, entry_price, exit_price, max_size,
-                                         multiplier, pnl, pnl_pnl, pnl_fee, pnl_fund, raw, account)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """INSERT INTO positions(id, contract, side, open_time, close_time, entry_price, exit_price, max_size, multiplier, pnl, pnl_pnl, pnl_fee, pnl_fund, raw) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(id) DO UPDATE SET raw=excluded.raw, pnl=excluded.pnl""",
                 row,
             )
@@ -185,27 +151,26 @@ def _sync_account(acc: dict, gate: GateClient, days: int | None, now: int, multi
         from . import protect
 
         try:
-            backfilled = db.get_setting(conn, K("protect_backfilled"))
+            backfilled = db.get_setting(conn, "protect_backfilled")
             since = (start - DAY) if backfilled else now - 90 * DAY
             orders = gate.price_orders_finished(since)
-            n = protect.match(conn, orders, account=aid)
-            db.set_setting(conn, K("protect_backfilled"), True)
+            n = protect.match(conn, orders)
+            db.set_setting(conn, "protect_backfilled", True)
             if n:
                 log(f"손절/익절 주문 연결: {n}건")
         except GateError as e:
             log(f"손절/익절 주문 조회 실패 (차트에 손절선이 안 나올 수 있음): {e}")
 
         # 3-1) 예전에 받은 포지션에 1분·5분봉 채우기
-        if aid == accounts.MAIN:
-            backfill_short_intervals(conn, gate, now, log=log)
+        backfill_short_intervals(conn, gate, now, log=log)
         conn.commit()
 
-        # 4) 일간 수익률 계산용 — 그날 시작/끝 잔고
+        # 4) 일간 수익률 계산용 — 그날 시작 잔고
         diag = {"t": now, "book_entries": None, "book_error": None, "equity": None, "equity_error": None}
         try:
-            acc_info = gate.account()
-            diag["equity"] = float(acc_info.get("total") or 0)
-            db.set_setting(conn, K("equity_snapshot"), {"t": now, "total": diag["equity"]})
+            acc = gate.account()
+            diag["equity"] = float(acc.get("total") or 0)
+            db.set_setting(conn, "equity_snapshot", {"t": now, "total": diag["equity"]})
         except GateError as e:
             diag["equity_error"] = str(e)[:300]
         try:
@@ -218,21 +183,23 @@ def _sync_account(acc: dict, gate: GateClient, days: int | None, now: int, multi
             diag["book_entries"] = len(book)
             if not book:
                 log("잔고 내역이 비어 있습니다 → 수익률은 현재 잔고 기준 추정치로 표시합니다")
-            first: dict[str, float] = {}
-            end: dict[str, float] = {}
+            seen: set[str] = set()
             for e in book:
                 d = local_day(float(e["time"]))
-                first.setdefault(d, float(e["balance"]) - float(e["change"]))
-                end[d] = float(e["balance"])
-            for d in first:
-                if aid == accounts.MAIN:
-                    conn.execute("INSERT OR REPLACE INTO daily_balance VALUES (?,?)", (d, first[d]))
-                conn.execute("INSERT OR REPLACE INTO acct_balance VALUES (?,?,?,?)", (aid, d, first[d], end[d]))
+                if d in seen:
+                    continue
+                seen.add(d)
+                start_bal = float(e["balance"]) - float(e["change"])
+                conn.execute(
+                    "INSERT OR REPLACE INTO daily_balance VALUES (?,?)", (d, start_bal)
+                )
         except GateError as e:
             diag["book_error"] = str(e)[:300]
             log(f"잔고 내역 실패 → 수익률은 현재 잔고 기준 추정치로 표시합니다: {e}")
-        db.set_setting(conn, K("balance_diag"), diag)
-        db.set_setting(conn, K("last_sync_acct"), now)
+        db.set_setting(conn, "balance_diag", diag)
+
+        db.set_setting(conn, "last_sync", now)
+    log(f"완료: 새 포지션 {new_count}건")
     return {"fetched": len(closed), "new": new_count}
 
 
